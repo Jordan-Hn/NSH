@@ -254,7 +254,7 @@
 
   // Code for the back of the sleeve (SOP 2 part G / SOP 6).
   function sleeveCode(row) {
-    if (row.isTO) return ""; // store orders have no sleeve code
+    // Store orders get the same code as sales orders (30/11/2026).
     const last3 = row.so.slice(-3);
     let code = "";
     if (row.courier === "CHILL") code = last3 + " " + (row.state === "ACT" ? "NSW" : row.state);
@@ -1983,9 +1983,18 @@
     // A save NetSuite didn't take gets one more go by itself, one order at a time, before
     // the run ends (27/11/2026). Finished steps aren't repeated (p.done), and its paperwork
     // prints once it's through.
+    // Also NetSuite's "Record has been changed": the item fulfilment changed while it was open,
+    // e.g. one just made by finishing its wave, still being updated (TO, 30/11/2026). Those
+    // wait 15 s first so NetSuite can finish.
     if (!limitHit && !dry && setting("autoRetry", true)) {
-      const again = todo.filter((k) => work[k].result === "failed" && /didn't save/.test(work[k].note || ""));
+      const changed = (k) => /has been changed/i.test(work[k].note || "");
+      const again = todo.filter((k) => work[k].result === "failed" && (/didn't save/.test(work[k].note || "") || changed(k)));
       for (const k of again) {
+        if (changed(k)) {
+          work[k].note = "NetSuite was still updating it. Trying again shortly...";
+          draw(title());
+          await sleep(15000);
+        }
         work[k].note = "Trying again...";
         draw(title());
         await oneOrder(work[k], 0);
