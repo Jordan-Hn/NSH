@@ -194,13 +194,25 @@
       });
       let connoteAt = courierAt >= 0 && courierAt + 1 < cells.length ? courierAt + 1 : -1;
       let delivery = "";
+      let cwsLayout = false;
+      let toCour = null;
       if (isTO) {
-        // CONNOTE # is the cell after STATE.
         const stateAt = up.findIndex((c, i) => i > soAt && STATES.includes(c));
-        connoteAt = stateAt >= 0 && stateAt + 1 < cells.length ? stateAt + 1 : -1;
-        // DELIVERY is its own column (CONNOTE #, PLT/CTN, DELIVERY), never the SHIP DATE after it.
-        const deliveryCell = connoteAt >= 0 ? (cells[connoteAt + 2] || "").trim() : "";
-        delivery = /^\d{1,2}\/\d{1,2}\/\d{2,4}$/.test(deliveryCell) ? deliveryCell : "";
+        // A TO in a CWS-style row (TO, STORE, STATE, COURIER, CONNOTE #, PLT/CTN...; e.g. David
+        // Jones stores, 30/11/2026): the cell after STATE is a courier, so the connote is the
+        // cell after that, and there's no DELIVERY column.
+        // Such rows ship like any CWS order (30/11/2026): method from the COURIER cell,
+        // no DELIVERY date needed; still never billed, packing slip printed.
+        cwsLayout = stateAt >= 0 && !!COURIERS[up[stateAt + 1]];
+        if (cwsLayout) toCour = COURIERS[up[stateAt + 1]];
+        if (cwsLayout) connoteAt = stateAt + 2 < cells.length ? stateAt + 2 : -1;
+        else {
+          // Retail tracker: CONNOTE # is the cell after STATE.
+          connoteAt = stateAt >= 0 && stateAt + 1 < cells.length ? stateAt + 1 : -1;
+          // DELIVERY is its own column (CONNOTE #, PLT/CTN, DELIVERY), never the SHIP DATE after it.
+          const deliveryCell = connoteAt >= 0 ? (cells[connoteAt + 2] || "").trim() : "";
+          delivery = /^\d{1,2}\/\d{1,2}\/\d{2,4}$/.test(deliveryCell) ? deliveryCell : "";
+        }
       }
       const row = {
         line: lineNo,
@@ -209,12 +221,14 @@
         so,
         isTO,
         delivery,
-        customer: (cells[soAt + (isTO ? 2 : 1)] || "").trim(),
+        cwsLayout,
+        customer: (cells[soAt + (isTO && !cwsLayout ? 2 : 1)] || "").trim(),
         state,
-        courier: isTO ? "CHILL" : cour ? courierOfMethod(cour.method.name) : "",
-        courierMethods: isTO ? null : cour,
+        courier: toCour ? courierOfMethod(toCour.method.name) : isTO ? "CHILL" : cour ? courierOfMethod(cour.method.name) : "",
+        courierMethods: toCour || (isTO ? null : cour),
         connoteAt,
-        connote: connoteAt >= 0 ? cells[connoteAt].trim() : "",
+        // Packages, a date, YES/NO or a courier in that cell means it isn't a connote.
+        connote: connoteAt >= 0 && !/^(\d+\s*(CTNS?|CARTONS?|PLTS?|PALLETS?)\b.*|\d{1,2}\/\d{1,2}\/\d{2,4}|YES|NO)$/i.test(cells[connoteAt].trim()) && !COURIERS[up[connoteAt]] ? cells[connoteAt].trim() : "",
         dispatchedAt: up.findIndex((c, i) => i > soAt && (c === "NO" || c === "YES")),
         ctn,
         plt,
@@ -231,7 +245,7 @@
   // Methods can be changed per courier in Settings (27/11/2026).
   const methodById = (id, fallback) => Object.values(METHOD).find((m) => m.id === String(id)) || fallback;
   function methodFor(row) {
-    if (row.isTO) return methodById(setting("toMethod", METHOD.CHILL_EXPRESS.id), METHOD.CHILL_EXPRESS);
+    if (row.isTO && !row.cwsLayout) return methodById(setting("toMethod", METHOD.CHILL_EXPRESS.id), METHOD.CHILL_EXPRESS);
     const c = row.courierMethods;
     if (!c) return null;
     const m = c.big && (row.ctn > 3 || row.plt > 0) ? c.big : c.method;
@@ -261,7 +275,7 @@
 
   // Store orders: Ready Freight's Required Delivery Date = the tracker's DELIVERY date.
   async function setDeliveryDate(w, p, where) {
-    if (!p.row.isTO) return;
+    if (!p.row.isTO || !p.row.delivery) return; // CWS-style TO rows have no DELIVERY date
     const field = "custbodyrsc_freight_req_del_date";
     const text = w.nlapiDateToString ? w.nlapiDateToString(toDate(p.row.delivery)) : p.row.delivery;
     w.nlapiSetFieldValue(field, text);
@@ -442,8 +456,8 @@
         p.method = METHOD.CUSTOM;
       } else if (!row.ctn && !row.plt) return out("skip", "No PLT/CTN (not picked yet)");
       if (!row.isTO && !sameCustomer(row.customer, rec.customer)) p.warn.push("Customer in NetSuite is " + rec.customer);
-      if (row.isTO && !p.push && !row.delivery) return out("flag", "No DELIVERY date in the row (Ready Freight needs it)");
-      if (row.isTO && !p.push && !toDate(row.delivery)) return out("flag", "DELIVERY date " + row.delivery + " not understood");
+      if (row.isTO && !row.cwsLayout && !p.push && !row.delivery) return out("flag", "No DELIVERY date in the row (Ready Freight needs it)");
+      if (row.isTO && !row.cwsLayout && !p.push && !toDate(row.delivery)) return out("flag", "DELIVERY date " + row.delivery + " not understood");
       if (row.state === "MULTIDROP") return out("flag", "MULTIDROP: do it by hand");
       if (!row.courier) return out("flag", "Courier not recognised");
       if (row.courier === "FW" && row.plt) return out("flag", "Freeway on a pallet: pick the method by hand");

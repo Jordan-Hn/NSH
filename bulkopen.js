@@ -26,16 +26,22 @@
 
   if (!/Transaction_TYPE=ItemShip/i.test(location.search) || /searchid=|style=|\bresults?\b/i.test(location.search)) return;
 
-  // Record numbers (the transaction's own number). Seen in this account (25/11/2026):
-  // TO, SO, PO, IF, INV, IA, CS, IR, CR; plus the usual RMA, CM, VB, JE, WO.
-  const RECORD = /\b(?:TO|SO|PO|IF|INV|IA|CS|IR|CR|RMA|CM|VB|JE|WO)\d+\b/gi;
+  // Record numbers (the transaction's own number). Every prefix in use in this account
+  // (checked 30/11/2026), plus VB / JE.
+  const RECORD = /\b(?:TO|SO|PO|IF|INV|IA|CS|IR|CR|CRV|RMA|VRMA|CM|VB|JE|WO|WOC|WOI|WC|IT|IW|BINT|BPW|DEPA)\d+\b/gi;
   // On a line with no record number, these work too (25/11/2026):
   //   Givex (store) POs: 9 digits starting 7 or 8 -> the TO whose memo is "Givex Purchase Order <n>"
   //   connotes -> the item fulfilment with that Consignment ID: Chill KKB123456 / RETAIL_KKB123456,
   //     StarTrack Y7KZ12345678, Home Delivery KKBLCK-123456789, Aus Post HDS 12D3C4567890, DHL 10 digits
   //   wave numbers: 5 digits -> the wave
   const EXTRA = /\b(RETAIL_KKB\d{6}|KKBLCK-\d{9}|KKB\d{6}|Y\dKZ\d{8}|\d{2}D\dC\d{7}|[78]\d{8}|\d{10}|\d{5})\b/gi;
-  const kindOf = (n) => (/^[78]\d{8}$/.test(n) ? "givex" : /^\d{5}$/.test(n) ? "wave" : /^(?:RETAIL_KKB|KKBLCK-|KKB|Y\dKZ|\d{2}D\dC|\d{10}$)/.test(n) ? "connote" : "record");
+  // Anything else on such a line (a code with a digit in it, 3+ characters): its record number,
+  // a customer's PO number on an order, or an item code (30/11/2026). A line with no digits at
+  // nothing else on it is taken as a name: customer, item or vendor.
+  const OTHER = /[A-Z0-9][A-Z0-9_\-\/.]*\d[A-Z0-9_\-\/.]*|\d[A-Z0-9_\-\/.]*/g;
+  const NAME = "name:";
+  const kindOf = (n) =>
+    n.startsWith(NAME) ? "name" : new RegExp("^" + RECORD.source + "$", "i").test(n) ? "record" : /^[78]\d{8}$/.test(n) ? "givex" : /^\d{5}$/.test(n) ? "wave" : /^(?:RETAIL_KKB\d{6}|KKBLCK-\d{9}|KKB\d{6}|Y\dKZ\d{8}|\d{2}D\dC\d{7}|\d{10})$/.test(n) ? "connote" : "other";
   const WARN_OVER = 25; // ask first when opening more tabs than this
 
   function esc(s) {
@@ -54,7 +60,14 @@
       .forEach((line) => {
         const records = line.match(RECORD) || [];
         // Whole tracker rows: only their TO/SO/... (not the row's PO, connote or wave as well).
-        found.push(...(records.length ? records : line.replace(/\d{1,2}\/\d{1,2}\/\d{2,4}/g, " ").match(EXTRA) || []));
+        if (records.length) return found.push(...records);
+        const clean = line.replace(/\d{1,2}\/\d{1,2}\/\d{2,4}/g, " ");
+        const extra = clean.match(EXTRA) || [];
+        if (extra.length) return found.push(...extra);
+        const other = (clean.match(OTHER) || []).map((t) => t.replace(/[.\-\/]+$/, "")).filter((t) => t.length >= 3);
+        if (other.length) return found.push(...other);
+        const name = line.trim().replace(/\s+/g, " ");
+        if (name.length >= 3) found.push(NAME + name);
       });
     found.forEach((n) => {
       if (seen.has(n)) {
@@ -109,6 +122,74 @@
         if (chunk.includes(n) && !ids[n]) ids[n] = { id: r.getId(), as: "Wave " + n };
       })
     );
+
+    // Everything else, tried in turn until found (30/11/2026).
+    const left = (kinds) => list.filter((n) => kinds.includes(kindOf(n)) && !ids[n]);
+    const byTranid = (values, keyOf) =>
+      inChunks(values, (chunk) =>
+        (window.nlapiSearchRecord("transaction", null, [anyOf("tranid", chunk.map(keyOf)), "AND", ["mainline", "is", "T"]], [col("tranid")]) || []).forEach((r) => {
+          const t = String(r.getValue("tranid")).toUpperCase();
+          chunk.forEach((n) => {
+            if (!ids[n] && keyOf(n).toUpperCase() === t) ids[n] = { id: r.getId(), as: n === t ? "" : t };
+          });
+        })
+      );
+    // 1. Its own record number (any other transaction type, e.g. ".JE123" journals).
+    byTranid(left(["other"]), (n) => n);
+    // 2. A customer's PO number on a sales order or invoice.
+    inChunks(left(["other"]), (chunk) =>
+      (window.nlapiSearchRecord("transaction", null, [anyOf("otherrefnum", chunk, "equalto"), "AND", ["mainline", "is", "T"], "AND", ["type", "anyof", "SalesOrd", "TrnfrOrd", "CustInvc", "PurchOrd"]], [col("tranid"), col("otherrefnum")]) || []).forEach((r) => {
+        const n = String(r.getValue("otherrefnum")).toUpperCase();
+        if (chunk.includes(n) && !ids[n]) ids[n] = { id: r.getId(), as: r.getValue("tranid") };
+      })
+    );
+    // 3. An item code (or the item's own name, when it's written like a code).
+    const items = (values, by) =>
+      inChunks(values, (chunk) =>
+        ["displayname", "itemid"].forEach((field) =>
+          (window.nlapiSearchRecord("item", null, anyOf(field, chunk.map(by)), [col("itemid"), col("displayname")]) || []).forEach((r) => {
+            const hit = [r.getValue("displayname"), r.getValue("itemid")].map((v) => String(v || "").toUpperCase());
+            chunk.forEach((n) => {
+              if (!ids[n] && hit.includes(by(n).toUpperCase())) ids[n] = { id: r.getId(), as: r.getValue("itemid") + (r.getValue("displayname") ? " (" + r.getValue("displayname") + ")" : ""), url: "/app/common/item/item.nl?id=" };
+            });
+          })
+        )
+      );
+    items(left(["other"]), (n) => n);
+    // 4. A number without its letters: SO, TO, IF, INV or PO in front (also a 5-digit
+    //    number that isn't a wave: TOs have 5 digits too).
+    //    One search for every guess; 5-digit numbers are TOs first (TO numbers have 5 digits,
+    //    sales orders 6), anything else SO first.
+    const bare = left(["other", "wave"]).filter((n) => /^\d{4,8}$/.test(n));
+    const prefixes = (n) => (n.length === 5 ? ["TO", "SO", "PO", "IF", "IR", "WO", "INV", "CS"] : ["SO", "TO", "IF", "INV", "PO", "IR", "WO", "CS"]);
+    inChunks(bare, (chunk) => {
+      const guesses = [].concat(...chunk.map((n) => prefixes(n).map((pre) => pre + n)));
+      const hits = {};
+      for (let i = 0; i < guesses.length; i += 40)
+        (window.nlapiSearchRecord("transaction", null, [anyOf("tranid", guesses.slice(i, i + 40)), "AND", ["mainline", "is", "T"]], [col("tranid")]) || []).forEach((r) => {
+          hits[String(r.getValue("tranid")).toUpperCase()] = r.getId();
+        });
+      chunk.forEach((n) => {
+        const t = prefixes(n).map((pre) => pre + n).find((g) => hits[g]);
+        if (t && !ids[n]) ids[n] = { id: hits[t], as: t };
+      });
+    });
+    // 5. Names: a customer, an item, then a supplier.
+    const nameOf = (n) => n.slice(NAME.length);
+    const entities = (type, url) =>
+      inChunks(left(["name"]), (chunk) =>
+        ["entityid", "companyname"].forEach((field) =>
+          (window.nlapiSearchRecord(type, null, anyOf(field, chunk.map(nameOf)), [col("entityid"), col("companyname")]) || []).forEach((r) => {
+            const hit = [r.getValue("entityid"), r.getValue("companyname")].map((v) => String(v || "").toUpperCase());
+            chunk.forEach((n) => {
+              if (!ids[n] && hit.includes(nameOf(n))) ids[n] = { id: r.getId(), as: r.getValue("entityid"), url };
+            });
+          })
+        )
+      );
+    entities("customer", "/app/common/entity/custjob.nl?id=");
+    items(left(["name"]), nameOf);
+    entities("vendor", "/app/common/entity/vendor.nl?id=");
     return ids;
   }
 
@@ -121,7 +202,7 @@
     p.innerHTML =
       '<div class="nsh-fg-title" role="button" aria-expanded="true"><span class="nsh-chevron"></span><span class="nsh-fg-text">Bulk Open (New Tabs)</span></div>' +
       '<div class="nsh-fg-body">' +
-      '<label class="nsh-label" for="nsh-open-input">Record numbers, store POs, connotes or waves</label>' +
+      '<label class="nsh-label" for="nsh-open-input">Any numbers, codes or names</label>' +
       '<textarea id="nsh-open-input" rows="4" placeholder="TO12345&#10;SO123456"></textarea>' +
       '<div class="nsh-wave-actions"><button type="button" class="nsh-primary" id="nsh-open-go">Open in Tabs</button></div>' +
       '<div id="nsh-open-result"></div></div>';
@@ -138,7 +219,7 @@
     const box = p.querySelector("#nsh-open-result");
     const { list, dupes } = parseNumbers(p.querySelector("#nsh-open-input").value);
     if (!list.length) {
-      box.innerHTML = '<p class="nsh-wave-warn">No record numbers, store POs, connotes or wave numbers found.</p>';
+      box.innerHTML = '<p class="nsh-wave-warn">Nothing to open was found in the box.</p>';
       return;
     }
     let ids;
@@ -156,21 +237,22 @@
     // Open every tab straight away, inside this click, so the browser counts them as one action.
     let blocked = 0;
     found.forEach((n) => {
-      const w = window.open("/app/accounting/transactions/transaction.nl?id=" + encodeURIComponent(ids[n].id), "_blank");
+      const w = window.open((ids[n].url || "/app/accounting/transactions/transaction.nl?id=") + encodeURIComponent(ids[n].id), "_blank");
       if (!w) blocked++;
     });
-    const mapped = found.filter((n) => ids[n].as && !/^Wave /.test(ids[n].as));
+    const label = (n) => (n.startsWith(NAME) ? n.slice(NAME.length) : n);
+    const mapped = found.filter((n) => ids[n].as && !/^Wave /.test(ids[n].as) && ids[n].as.toUpperCase() !== label(n));
     box.innerHTML =
       "<p>Opened " + (found.length - blocked) + " of " + found.length + " tab" + (found.length === 1 ? "" : "s") + ".</p>" +
       (blocked ? '<p class="nsh-wave-warn">The browser blocked ' + blocked + ". Allow pop-ups for NetSuite and try again.</p>" : "") +
-      (mapped.length ? '<p class="nsh-wave-hint">Opened as: ' + mapped.map((n) => esc(n) + " = " + esc(ids[n].as)).join(", ") + "</p>" : "") +
-      (missing.length ? '<p class="nsh-wave-warn">Not found in NetSuite: ' + missing.map(esc).join(", ") + "</p>" : "") +
-      (dupes.length ? '<p class="nsh-wave-hint">Listed more than once (opened once): ' + dupes.map(esc).join(", ") + "</p>" : "");
-    if (missing.length) alert("Bulk open: not found in NetSuite (not opened):\n  " + missing.join("\n  "));
+      (mapped.length ? '<p class="nsh-wave-hint">Opened as: ' + mapped.map((n) => esc(label(n)) + " = " + esc(ids[n].as)).join(", ") + "</p>" : "") +
+      (missing.length ? '<p class="nsh-wave-warn">Not found in NetSuite: ' + missing.map(label).map(esc).join(", ") + "</p>" : "") +
+      (dupes.length ? '<p class="nsh-wave-hint">Listed more than once (opened once): ' + dupes.map(label).map(esc).join(", ") + "</p>" : "");
+    if (missing.length) alert("Bulk open: not found in NetSuite (not opened):\n  " + missing.map(label).join("\n  "));
   }
 
   if (window.__nshOpenTest) {
-    Object.assign(window.__nshOpenTest, { parseNumbers, kindOf });
+    Object.assign(window.__nshOpenTest, { parseNumbers, kindOf, lookup });
     return;
   }
   // Wait a moment so the Ship Orders panel is placed first.

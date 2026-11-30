@@ -1,5 +1,5 @@
 {
-    "version":  "0.30.5",
+    "version":  "0.30.9",
     "files":  [
                   {
                       "path":  "autobill.js",
@@ -239,7 +239,7 @@
                   },
                   {
                       "path":  "bulkopen.js",
-                      "sha256":  "83BC95D9F63489F5FA4AF2388BC2C615E8F2006BEB2A888CDA88DBDE0C2066BA"
+                      "sha256":  "1E6D765F268893DB3E2A067487A10C9827DBDD938CB79EC2CA98C685FB290733"
                   },
                   {
                       "path":  "content.css",
@@ -279,7 +279,7 @@
                   },
                   {
                       "path":  "manifest.json",
-                      "sha256":  "525437275BD71C846791902AAD2ECB178D966E07C6C1DDC0FC3D7F892171BBDF"
+                      "sha256":  "E69AA821D28D7B77748FD9AB3AF34B77AC3E0660F993B7A2F1451E6D8A47826B"
                   },
                   {
                       "path":  "orders.js",
@@ -299,7 +299,7 @@
                   },
                   {
                       "path":  "ship.js",
-                      "sha256":  "C8186F0CA5D3C9A01284F2ED8843F3E4DF636BFB1ABDD3D32FAF3A30C5481EE6"
+                      "sha256":  "C79742D3CA8BB6AB4C046C71C1085363DD4482D4132D5C7569465007795F1F94"
                   },
                   {
                       "path":  "slip.html",
@@ -315,12 +315,12 @@
                   },
                   {
                       "path":  "VERSION.txt",
-                      "sha256":  "6C5788265F39A92360709F235F3D57E3D82591CBBB6C068638EADAF1D01EB27A"
+                      "sha256":  "C7821CF890D62FA36F09B97718C8387FDCD6C857B31CB747108D723023B26124"
                   },
                   {
                       "path":  "waves.js",
                       "sha256":  "D202F7FC387878A6AB396AE8F125822A68240CB07005C2A8C915D1D5670BEBC3"
                   }
               ],
-    "signature":  "w0GtL2c2CFEsQjFoHr2u4Vju+vUf8s3BqGROSz11CjTT37ix3bRwWEO39TIl5F+ec/f7U4WXiHUBLiSIp27dOMEaIu9kz8lxTkaHJcLfHhKplYuIEBnV39/a6VQZkwIfMgVJ5u1+Nv0YHSrd7CCGMXS81UCpL1kMLcHT0a7ivsjP3ArbPEMKEq77k+eq663tTFJIrxYk5yQk/q9Yo/1zMQQEdSbWeVih1noYBxP3rmmtRfsd3pD0f8NkxQgY0clApMuBb5PY3wpAfamdYwBSHPJxvsbPkjXW4McqIMpostPdb6zaMo7Cdw0ce4cjzapukQj+Iiq7tzNPrXv5vdVCaPfmTwnRhDEl3r9QQ8zUFm0Mdrg5Z9PfZRm9KkhOX4+dIX2dy44NR1HPkNStn6WQTUn4L79ErumPrWV+dPmSi5cOwKGy+NTl2lPpLmvp/76mNrEjn4ZnJ94t6TYqSI+WaH82b+c5ynSZ6aGECFXDEX0h67Fwqbx/hAibrvqpOWd+"
+    "signature":  "miDYjKyHkca6sTJIxGNkp1hiKlJwDYoiM+64OoK87M/DYfpIzt+4PO8tyeNx7UsdRMZ4BK7cOndbUVh4virkYPCeO4MBiVYlf8ejvbvUCxrBTiLUmTcuuVwJlVc4uFGnZ+ydwcaZorOWWUYJljuzKlq4ef5wY7wH5Ifg1W/CQ5M+TJghqJuVFNgEf7pwfdaxlewRYvn6Xa/EMYfV43NJDLfMWj17XQq3sBetk6mvK7pzKVV++D346syLJWwiv2n+Z8FAElhdUz789K9YmXXNjYwWTau25unGZ/bCyJuFGa0bDIF51s0C/udh6yJ6rznjKjpnPyKf9Q7X9tQHxYin+FeRQJ8LAeqjtvAOnBjbb+Py5u481xdcxd+OwRDwkgn8kBxyBF5m4RHboqFvZUUP/11gB8GagsRSvuXR3iltM7AtetLEQU2GFZZ/rNHbsrLkyq10aIenLP4CxbXjb3aEZ9wnGlfh/gGeD5883ZW8pwAFN6MrdhaCu+CkOwgSiz/p"
 }
