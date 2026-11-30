@@ -931,10 +931,10 @@
 
   // The address subrecord isn't ready straight after the page loads (NetSuite throws
   // SSS_INVALID_FIELD_ON_SUBRECORD_OPERATION), so wait and try again a few times.
-  async function fixStateWhenReady(w, where, keepLine3, chill) {
+  async function fixStateWhenReady(w, where, keepLine3, chill, startrack) {
     for (let i = 0; ; i++) {
       try {
-        return fixState(w, where, keepLine3, chill);
+        return fixState(w, where, keepLine3, chill, startrack);
       } catch (err) {
         if (err && err.where) throw err; // a real address problem
         if (i >= 8) throw err;
@@ -942,9 +942,20 @@
       }
     }
   }
+  // StarTrack takes at most 40 characters in Addressee and Attention ('"Attention" exceeds the
+  // maximum length of 40 characters for StarTrack', 30/11/2026). Both are cut to the last
+  // whole word that fits.
+  const ST_MAX = 40;
+  function shortName(text) {
+    const t = String(text || "").trim();
+    if (t.length <= ST_MAX) return t;
+    const cut = t.slice(0, ST_MAX + 1);
+    const space = cut.lastIndexOf(" ");
+    return (space > 10 ? cut.slice(0, space) : t.slice(0, ST_MAX)).replace(/[\s\-,:;&+.]+$/, "");
+  }
   // Also removes a third street line (23/11/2026): the couriers take two
   // ("number of address lines entered (3) exceeds the selected carrier maximum (2)").
-  function fixState(w, where, keepLine3, chill) {
+  function fixState(w, where, keepLine3, chill, startrack) {
     const s = w.nlapiEditSubrecord("shippingaddress");
     if (!s) return "";
     const country = s.getFieldValue("country") || "AU";
@@ -972,6 +983,20 @@
     if (line3 && !keepLine3) {
       s.setFieldValue("addr3", "");
       changes.push('line 3 removed: "' + line3 + '"');
+    }
+    if (startrack) {
+      const attention = String(s.getFieldValue("attention") || "").trim();
+      if (attention.length > ST_MAX) {
+        const short = shortName(attention);
+        s.setFieldValue("attention", short);
+        changes.push('attention "' + attention + '" → "' + short + '"');
+      }
+      const addressee = String(s.getFieldValue("addressee") || "").trim();
+      if (addressee.length > ST_MAX) {
+        const short = shortName(addressee);
+        s.setFieldValue("addressee", short);
+        changes.push('addressee "' + addressee + '" → "' + short + '"');
+      }
     }
     // Chill orders: suburb + postcode must be a pair on Ready Freight's Chill list.
     if (chill && country === "AU") {
@@ -1131,7 +1156,7 @@
       const want = p.row.plt + p.row.ctn;
       if (countPackages(w) !== want) throw step("Shipping", "Quick Add made " + countPackages(w) + " packages, expected " + want);
       // A state typed as a word ("Victoria") makes Ready Freight fall back to Aus Post Express: fix it first.
-      const fixed = await fixStateWhenReady(w, "Shipping", p.row.courier === "PICKUP", p.row.courier === "CHILL");
+      const fixed = await fixStateWhenReady(w, "Shipping", p.row.courier === "PICKUP", p.row.courier === "CHILL", p.row.courier === "STE" || p.row.courier === "STP");
       if (fixed) p.fixedState = fixed;
       await setDeliveryDate(w, p, "Shipping");
       if (dry) {
@@ -1206,7 +1231,7 @@
         say("Checking the address state...");
         const w = await openPage(ifUrl + "&e=T", "the item fulfilment (edit)", slot);
         if (!w.nlapiSetFieldValue) throw step("Shipped, no consignment, not billed", "the item fulfilment didn't open in edit mode");
-        const fixed = await fixStateWhenReady(w, "Shipped, no consignment, not billed", p.row.courier === "PICKUP", p.row.courier === "CHILL");
+        const fixed = await fixStateWhenReady(w, "Shipped, no consignment, not billed", p.row.courier === "PICKUP", p.row.courier === "CHILL", p.row.courier === "STE" || p.row.courier === "STP");
         if (fixed) p.fixedState = fixed;
         w.nlapiSetFieldValue("shipmethod", p.method.id);
         await sleep(2000);
@@ -2154,7 +2179,7 @@
   // ---------- start ----------
 
   if (window.__nshShipTest) {
-    Object.assign(window.__nshShipTest, { courierOfMethod, parseRows, methodFor, sleeveCode, sameCustomer, plan, pasteBack, family, stateFromPostcode, badState, stateCodeOf, fixState, queuePrint, flushPrints, mergeForManual, restoreJob, chillCheck, suburbKey });
+    Object.assign(window.__nshShipTest, { shortName, courierOfMethod, parseRows, methodFor, sleeveCode, sameCustomer, plan, pasteBack, family, stateFromPostcode, badState, stateCodeOf, fixState, queuePrint, flushPrints, mergeForManual, restoreJob, chillCheck, suburbKey });
     return;
   }
   // For checking the suburb/postcode rules against the live Chill list (read-only).
