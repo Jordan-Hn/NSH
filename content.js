@@ -149,7 +149,8 @@
     });
   }
 
-  const FEATURES = [copyRecordHeader, copyFields];
+  // Settings > Tools "Click to copy" (on unless unticked, 30/11/2026).
+  const FEATURES = [() => toolOn("clickCopy") && copyRecordHeader(), () => toolOn("clickCopy") && copyFields()];
 
   // ---------- run ----------
 

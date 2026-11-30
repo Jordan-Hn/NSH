@@ -37,7 +37,7 @@
     overdueColour: "#fbe3e3",
     connote: true,
     tidy: true,
-    tools: { pending: true, shipOrders: true, bulkOpen: true, bulkWaves: true, bulkPrint: true, copyRow: true, homeBox: true, helperMenu: true },
+    tools: { pending: true, shipOrders: true, bulkOpen: true, bulkWaves: true, bulkPrint: true, copyRow: true, homeBox: true, helperMenu: true, clickCopy: true },
   };
   const METHODS = [
     ["58051", "Chill Refrigerated Transport - General"],
@@ -58,6 +58,7 @@
     ["copyRow", "Copy Tracker Row"],
     ["homeBox", "Home page box"],
     ["helperMenu", "Helper menu"],
+    ["clickCopy", "Click to copy (record number, connote)"],
   ];
   const PAPER = [
     ["slip", "Packing slip"],
