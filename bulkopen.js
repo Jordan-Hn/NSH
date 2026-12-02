@@ -204,7 +204,8 @@
       '<div class="nsh-fg-body">' +
       '<label class="nsh-label" for="nsh-open-input">Any numbers, codes or names</label>' +
       '<textarea id="nsh-open-input" rows="4" placeholder="TO12345&#10;SO123456"></textarea>' +
-      '<div class="nsh-wave-actions"><button type="button" class="nsh-primary" id="nsh-open-go">Open in Tabs</button></div>' +
+      '<div class="nsh-wave-actions"><button type="button" class="nsh-primary" id="nsh-open-go">Open in Tabs</button>' +
+      '<button type="button" id="nsh-open-rows">Copy Tracker Rows</button></div>' +
       '<div id="nsh-open-result"></div></div>';
     p.querySelector(".nsh-fg-title").onclick = () => p.classList.toggle("nsh-collapsed");
     // Under the Ship Orders panel if it's there, else under the page title.
@@ -212,7 +213,65 @@
     const anchor = ship || document.querySelector(".uir-page-title") || document.body.firstChild;
     anchor.parentNode.insertBefore(p, anchor.nextSibling);
     p.querySelector("#nsh-open-go").onclick = () => openAll(p);
+    const rowsBtn = p.querySelector("#nsh-open-rows");
+    rowsBtn.onclick = () => copyRows(p, rowsBtn);
     return p;
+  }
+
+  // The SOs and TOs in the box, in pasted order, each once. Store POs become their TO.
+  function ordersIn(text) {
+    const { list } = parseNumbers(text);
+    const givex = list.filter((n) => kindOf(n) === "givex");
+    const ids = givex.length ? lookup(givex) : {};
+    const out = [];
+    const missing = [];
+    list.forEach((n) => {
+      const o = /^(SO|TO)\d+$/.test(n) ? n : kindOf(n) === "givex" ? ids[n] && String(ids[n].as || "").toUpperCase() : "";
+      if (kindOf(n) === "givex" && !o) missing.push(n);
+      if (o && !out.includes(o)) out.push(o);
+    });
+    return { orders: out, missing };
+  }
+
+  // Copy Tracker Rows (2/12/2026): the same row as the order page's Copy Tracker Row button,
+  // for every SO and TO in the box. SOs first, then the TOs after a blank line.
+  let readyRows = null; // rows that took too long: copied on the next click
+  function copyRows(p, btn) {
+    const box = p.querySelector("#nsh-open-result");
+    const label = "Copy Tracker Rows";
+    if (readyRows) {
+      const r = readyRows;
+      readyRows = null;
+      btn.textContent = label;
+      return r.copy(btn);
+    }
+    const ex = window.__nshOrderExport;
+    if (!ex || !ex.trackerExport) return alert("Copy tracker rows: not ready yet. Refresh the page and try again.");
+    const started = Date.now();
+    let found;
+    let rows;
+    try {
+      found = ordersIn(p.querySelector("#nsh-open-input").value);
+      if (!found.orders.length && !found.missing.length) {
+        box.innerHTML = '<p class="nsh-wave-warn">No SO or TO numbers found in the box.</p>';
+        return;
+      }
+      rows = found.orders.length ? ex.trackerExport(found.orders, { fromOrder: true, guessCourier: true }) : null;
+    } catch (err) {
+      return alert("Copy tracker rows: couldn't look the orders up in NetSuite. Refresh the page and try again.");
+    }
+    const missing = found.missing.concat(rows ? rows.missing : []);
+    box.innerHTML =
+      (rows && rows.count ? "<p>" + rows.count + " row" + (rows.count === 1 ? "" : "s") + " ready.</p>" : "") +
+      (missing.length ? '<p class="nsh-wave-warn">Not found in NetSuite: ' + missing.map(esc).join(", ") + "</p>" : "");
+    if (!rows || !rows.count) return;
+    // Browsers only allow copying shortly after a click: after a long lookup, ask for one more.
+    if (Date.now() - started > 4000) {
+      readyRows = rows;
+      btn.textContent = "Click again to copy";
+      return;
+    }
+    rows.copy(btn);
   }
 
   function openAll(p) {
@@ -252,7 +311,7 @@
   }
 
   if (window.__nshOpenTest) {
-    Object.assign(window.__nshOpenTest, { parseNumbers, kindOf, lookup });
+    Object.assign(window.__nshOpenTest, { parseNumbers, kindOf, lookup, ordersIn });
     return;
   }
   // Wait a moment so the Ship Orders panel is placed first.

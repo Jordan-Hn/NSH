@@ -1781,7 +1781,10 @@
     const flagged = plans.filter((p) => p.action === "flag");
     const warned = toShip.filter((p) => p.warn.length);
     box.innerHTML =
-      '<table class="nsh-wave-table"><tr><th>Ship</th><th>Order</th><th>Customer</th><th>Method</th><th>Packages</th><th>Sleeve</th><th></th></tr>' +
+      '<table class="nsh-wave-table"><tr><th>' +
+      // Select-all box (2/12/2026): ticks or unticks every order that can ship; a dash when only some are.
+      (plans.some((p) => p.action === "ship") ? '<label class="nsh-th-all"><input type="checkbox" class="nsh-ship-all" checked title="Tick or untick them all"> Ship</label>' : "Ship") +
+      "</th><th>Order</th><th>Customer</th><th>Method</th><th>Packages</th><th>Sleeve</th><th></th></tr>" +
       plans
         .map(
           (p, i) =>
@@ -1829,6 +1832,24 @@
         if (go) go.textContent = (list.length && list.every((x) => x.row.isTO) ? "Ship " : "Ship and Bill ") + list.length + " Order" + (list.length === 1 ? "" : "s");
       });
     });
+    const picks = [...box.querySelectorAll(".nsh-ship-pick")];
+    const shipAll = box.querySelector(".nsh-ship-all");
+    const syncAll = () => {
+      if (!shipAll) return;
+      const n = picks.filter((cb) => cb.checked).length;
+      shipAll.checked = n === picks.length;
+      shipAll.indeterminate = n > 0 && n < picks.length;
+    };
+    picks.forEach((cb) => cb.addEventListener("change", syncAll));
+    if (shipAll)
+      shipAll.onchange = () => {
+        picks.forEach((cb) => {
+          if (cb.checked === shipAll.checked) return;
+          cb.checked = shipAll.checked;
+          cb.dispatchEvent(new Event("change"));
+        });
+        syncAll();
+      };
     // Method dropdowns: the order ships with the chosen method and follows its courier's rules.
     box.querySelectorAll(".nsh-ship-method").forEach((sel) => {
       sel.addEventListener("change", () => {

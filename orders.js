@@ -18,7 +18,9 @@
 //   WAVE                 newest wave holding the order
 //   PO                   TO memo "Givex Purchase Order 700078764"
 //   DELIVERY             Ready Freight required delivery date; COLLECTION = Ready Freight pickup date
-// REF:, COMMENTS and MULTIDROP aren't in NetSuite, so they're left blank.
+//   COMMENTS             the order's memo, as in the page's MEMO column (2/12/2026); a TO's
+//                        "Givex Purchase Order ..." part is left out (it's the PO column)
+// REF: and MULTIDROP aren't in NetSuite, so they're left blank.
 
 (function () {
   "use strict";
@@ -42,7 +44,9 @@
   // Also on a sales order / transfer order page (view, not edit): a "Copy Tracker Row" button
   // (26/11/2026).
   const ON_RECORD = /\/app\/accounting\/transactions\/(salesord|trnfrord)\.nl$/i.test(location.pathname) && !/[?&]e=T/.test(location.search);
-  if (!/[?&]searchid=146970(&|$)/.test(location.search) && !ON_RECORD && !window.__nshOrdersTest) return;
+  // Also on the Item Fulfillment search page, for Bulk Open's Copy Tracker Rows (2/12/2026).
+  const ON_BULKOPEN = /\/app\/common\/search\/search\.nl$/i.test(location.pathname) && /Transaction_TYPE=ItemShip/i.test(location.search);
+  if (!/[?&]searchid=146970(&|$)/.test(location.search) && !ON_RECORD && !ON_BULKOPEN && !window.__nshOrdersTest) return;
 
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
   const col = (n, j) => new window.nlobjSearchColumn(n, j || null);
@@ -123,7 +127,7 @@
         const po = (String(r.getValue("memo") || "").match(/Purchase Order\s*(\d+)/i) || [])[1] || "";
         info[o] = {
           order: o, id: r.getId(), isTO: r.getValue("type") === "TrnfrOrd",
-          customer: r.getText("entity") || "", store: String(r.getText("transferlocation") || "").replace(/^Stores\s*:\s*/i, ""),
+          customer: r.getText("entity") || "", customerId: r.getValue("entity") || "", store: String(r.getText("transferlocation") || "").replace(/^Stores\s*:\s*/i, ""),
           shipDate: r.getValue("shipdate") || "", state: stateCode(r.getValue("shipstate")), po, memo: r.getValue("memo") || "",
           status: r.getText("statusref") || "", ifs: [], wave: "", invoices: [], pickQty: 0,
         };
@@ -199,10 +203,17 @@
 
   // ---------- tracker rows ----------
 
+  // The memo for COMMENTS: one line, and without a TO's "Givex Purchase Order 700012345"
+  // (that's already the PO column), e.g. "Givex Purchase Order 800023836 Christmas" -> "Christmas".
+  function memoText(d) {
+    let m = String(d.memo || "").replace(/\s+/g, " ").trim();
+    if (d.isTO) m = m.replace(/^Givex\s+Purchase\s+Order\s*\d*\s*[-:,]?\s*/i, "").trim();
+    return m;
+  }
   function cwsRows(orders, info) {
     return orders.filter((o) => info[o] && !info[o].isTO).map((o) => {
       const d = info[o];
-      return [d.pickDate, d.order, d.customer, d.state, d.courier, d.connote, d.packages, d.shipDate, d.shipped ? "YES" : "NO", d.pickQty || "", d.wave, "", ""];
+      return [d.pickDate, d.order, d.customer, d.state, d.courier, d.connote, d.packages, d.shipDate, d.shipped ? "YES" : "NO", d.pickQty || "", d.wave, "", memoText(d)];
     });
   }
 
@@ -221,8 +232,8 @@
       group.forEach((d, k) => {
         rows.push(
           k === 0
-            ? [d.pickDate || lead.pickDate, d.po, d.order, d.wave, store, lead.state || m.state || "", m.connote || "", m.packages || "", m.delivery || "", lead.shipDate, m.collection || "", group.some((x) => x.shipped) ? "YES" : "NO", ""]
-            : ["", d.po, d.order, d.wave, "", "", "", "", "", "", "", "", ""]
+            ? [d.pickDate || lead.pickDate, d.po, d.order, d.wave, store, lead.state || m.state || "", m.connote || "", m.packages || "", m.delivery || "", lead.shipDate, m.collection || "", group.some((x) => x.shipped) ? "YES" : "NO", memoText(d)]
+            : ["", d.po, d.order, d.wave, "", "", "", "", "", "", "", "", memoText(d)]
         );
       });
       i = j;
@@ -300,19 +311,24 @@
   }
   // Each sheet copies its tracker's look (read from the tracker files, 24/11/2026):
   //   CWS:    Aptos Narrow 11 bold, centred, thin black borders on every cell; header
-  //           33 pt tall, 12 pt bold white on #215F9A; a grey (#AEAEAE) band row under
-  //           it; PICKING DATE "Monday, 5 January 2026", SHIP DATE d/mm/yy; rows 14.25 pt.
+  //           33 pt tall, 12 pt bold white on #215C98; a grey (#ADADAD) band row under
+  //           it; PICKING DATE "Monday, 5 January 2026", SHIP DATE d/mm/yy; rows 15 pt.
   //   Retail: Calibri 11 bold, centred, thin borders; header 15.75 pt, 12 pt bold white
   //           on #2F5597; DATE d/mm/yyyy, DELIVERY / SHIP DATE / COLLECTION d/m/yyyy.
   //   Both:   DISPATCH YES = bold on green (#92D050), NO = bold on red (#FF0000),
   //           filter buttons on the header, header row frozen.
   // Style ids below match the cellXfs in STYLES_XML.
   const LOOKS = {
-    cws: { header: 1, band: 2, text: 3, dates: { 0: 4, 7: 5 }, headerHeight: 33, rowHeight: 14.25 },
+    // Matched to the CWS Daily Tracker 2026 file (2/12/2026): rows 15 pt, header #215C98, band #ADADAD
+    // (the tracker's theme colours worked out), STATE dropdown as the tracker's.
+    cws: { header: 1, band: 2, text: 3, dates: { 0: 4, 7: 5 }, headerHeight: 33, bandHeight: 14.25, rowHeight: 15, dispatchStyle: 16, stateList: "VIC, NSW,QLD,TAS,WA,NT,ACT, SA,LOS" },
     retail: { header: 6, band: null, text: 7, dates: { 0: 8, 8: 9, 9: 9, 10: 9 }, headerHeight: 15.75, rowHeight: 15 },
   };
-  function sheetXml(header, rows, widths, look, dispatchCol) {
+  // STOCK column (2/12/2026, Tracker layout Excel only): green Ready, red Short, amber Check.
+  const STOCK_STYLE = { cws: { Ready: 10, Short: 11, Check: 12 }, retail: { Ready: 13, Short: 14, Check: 15 } };
+  function sheetXml(header, rows, widths, look, dispatchCol, stockCol) {
     const L = LOOKS[look] || LOOKS.cws;
+    const stockStyle = (v) => (STOCK_STYLE[look] || STOCK_STYLE.cws)[String(v).split(":")[0]] || L.text;
     const cell = (r, c, v, s) => {
       const ref = colName(c) + r;
       if (v === "" || v == null) return '<c r="' + ref + '" s="' + s + '"/>';
@@ -324,12 +340,12 @@
     const out = ['<row r="1" ht="' + L.headerHeight + '" customHeight="1">' + header.map((v, c) => cell(1, c, v.trim(), L.header)).join("") + "</row>"];
     let r = 2;
     if (L.band != null) {
-      out.push('<row r="2" ht="' + L.rowHeight + '" customHeight="1">' + header.map((v, c) => cell(2, c, "", L.band)).join("") + "</row>");
+      out.push('<row r="2" ht="' + (L.bandHeight || L.rowHeight) + '" customHeight="1">' + header.map((v, c) => cell(2, c, "", L.band)).join("") + "</row>");
       r = 3;
     }
     const first = r;
     rows.forEach((row) => {
-      out.push('<row r="' + r + '" ht="' + L.rowHeight + '" customHeight="1">' + row.map((v, c) => cell(r, c, v, L.text)).join("") + "</row>");
+      out.push('<row r="' + r + '" ht="' + L.rowHeight + '" customHeight="1">' + row.map((v, c) => cell(r, c, v, c === stockCol && v ? stockStyle(v) : c === dispatchCol && L.dispatchStyle ? L.dispatchStyle : L.text)).join("") + "</row>");
       r++;
     });
     const last = r - 1;
@@ -357,17 +373,31 @@
     };
     // Whichever is wider: the browser may not have Aptos Narrow and measures a stand-in
     // font, and a column a little too wide does no harm where a cut-off one does.
+    // 2/12/2026: the old estimate (1.4 to 1.75 per character, and always the larger of
+    // estimate and measured) made columns wider than the tracker's, e.g. PICKING DATE 35 against
+    // 29.6. Now: measured width where the browser can, else about one unit per character
+    // (12 pt header a bit more), plus room for the header's filter arrow.
     const units = (text, pt, isHeader) => {
-      const estimate = text.length * (isHeader ? 1.75 : 1.4) + (isHeader ? 4 : 2);
       const px = measure(text, pt);
-      return px == null ? estimate : Math.max(estimate, (px + (isHeader ? 30 : 14)) / 7); // header: room for the filter arrow
+      if (px != null) return (px + (isHeader ? 30 : 14)) / 7;
+      return text.length * (isHeader ? 1.12 : 0.97) + (isHeader ? 4 : 2);
+    };
+    // STOCK lists run to 200+ characters, where the generous estimate above overshoots a lot
+    // (216 characters: 255 against Excel's own AutoFit of 203). Use the measured width, else
+    // about one unit per character (2/12/2026).
+    const stockUnits = (text) => {
+      const px = measure(text, 11);
+      return px == null ? text.length * 0.97 + 2 : (px + 14) / 7;
     };
     const fitted = widths.map((w, c) => {
-      let need = units(header[c].trim(), 12, true);
+      // The starting widths are the tracker's own, already set for its headers, so only the
+      // cells can widen a column (2/12/2026); a column with no starting width fits its header.
+      let need = w ? 0 : units(header[c].trim(), 12, true);
       rows.forEach((row) => {
-        if (row[c] !== "" && row[c] != null) need = Math.max(need, units(shown(row[c], c), 11, false));
+        if (row[c] !== "" && row[c] != null) need = Math.max(need, c === stockCol ? stockUnits(String(row[c])) : units(shown(row[c], c), 11, false));
       });
-      return Math.max(w, Math.ceil(need * 10) / 10);
+      // STOCK fits its longest list too (2/12/2026: a 90 cap cut long lists off); Excel's limit is 255.
+      return Math.min(Math.max(w, Math.ceil(need * 10) / 10), 255);
     });
     const dcol = colName(dispatchCol);
     const cf =
@@ -377,6 +407,12 @@
           '<cfRule type="containsText" dxfId="1" priority="2" operator="containsText" text="NO"><formula>NOT(ISERROR(SEARCH("NO",' + dcol + first + ")))</formula></cfRule>" +
           "</conditionalFormatting>"
         : "";
+    // The tracker's STATE dropdown, so pasted cells behave the same there.
+    const scol = header.indexOf("STATE");
+    const dv =
+      L.stateList && scol >= 0 && last >= first
+        ? '<dataValidations count="1"><dataValidation type="list" allowBlank="1" showInputMessage="1" showErrorMessage="1" sqref="' + colName(scol) + first + ":" + colName(scol) + last + '"><formula1>"' + xml(L.stateList) + '"</formula1></dataValidation></dataValidations>'
+        : "";
     return (
       '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
       '<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>' +
@@ -385,6 +421,7 @@
       "<sheetData>" + out.join("") + "</sheetData>" +
       '<autoFilter ref="A1:' + colName(n - 1) + '1"/>' +
       cf +
+      dv +
       "</worksheet>"
     );
   }
@@ -392,9 +429,11 @@
   const CENTRE = '<alignment horizontal="center" vertical="center"/>';
   const xf = (numFmt, font, fill, border) =>
     '<xf numFmtId="' + numFmt + '" fontId="' + font + '" fillId="' + fill + '" borderId="' + border + '" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1">' + CENTRE + "</xf>";
+  const stockXf = (font, fill) =>
+    '<xf numFmtId="0" fontId="' + font + '" fillId="' + fill + '" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="left" vertical="center"/></xf>';
   const STYLES_XML =
     '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
-    '<numFmts count="4"><numFmt numFmtId="164" formatCode="[$-C09]dddd\\,\\ d\\ mmmm\\ yyyy;@"/><numFmt numFmtId="165" formatCode="d/mm/yy;@"/><numFmt numFmtId="166" formatCode="d/mm/yyyy;@"/><numFmt numFmtId="167" formatCode="d/m/yyyy;@"/></numFmts>' +
+    '<numFmts count="5"><numFmt numFmtId="164" formatCode="[$-C09]dddd\\,\\ d\\ mmmm\\ yyyy;@"/><numFmt numFmtId="165" formatCode="d/mm/yy;@"/><numFmt numFmtId="166" formatCode="d/mm/yyyy;@"/><numFmt numFmtId="167" formatCode="d/m/yyyy;@"/><numFmt numFmtId="168" formatCode="d/m/yy;@"/></numFmts>' +
     '<fonts count="5">' +
     '<font><sz val="11"/><color theme="1"/><name val="Calibri"/><family val="2"/><scheme val="minor"/></font>' +
     '<font><b/><sz val="11"/><color rgb="FF000000"/><name val="Aptos Narrow"/><family val="2"/></font>' +
@@ -402,13 +441,16 @@
     '<font><b/><sz val="11"/><color rgb="FF000000"/><name val="Calibri"/><family val="2"/></font>' +
     '<font><b/><sz val="12"/><color rgb="FFFFFFFF"/><name val="Calibri"/><family val="2"/></font>' +
     "</fonts>" +
-    '<fills count="5"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>' +
-    '<fill><patternFill patternType="solid"><fgColor rgb="FF215F9A"/><bgColor indexed="64"/></patternFill></fill>' +
-    '<fill><patternFill patternType="solid"><fgColor rgb="FFAEAEAE"/><bgColor indexed="64"/></patternFill></fill>' +
-    '<fill><patternFill patternType="solid"><fgColor rgb="FF2F5597"/><bgColor indexed="64"/></patternFill></fill></fills>' +
+    '<fills count="8"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>' +
+    '<fill><patternFill patternType="solid"><fgColor rgb="FF215C98"/><bgColor indexed="64"/></patternFill></fill>' +
+    '<fill><patternFill patternType="solid"><fgColor rgb="FFADADAD"/><bgColor indexed="64"/></patternFill></fill>' +
+    '<fill><patternFill patternType="solid"><fgColor rgb="FF2F5597"/><bgColor indexed="64"/></patternFill></fill>' +
+    '<fill><patternFill patternType="solid"><fgColor rgb="FF92D050"/><bgColor indexed="64"/></patternFill></fill>' + // 5 stock ready (as DISPATCH YES)
+    '<fill><patternFill patternType="solid"><fgColor rgb="FFFF0000"/><bgColor indexed="64"/></patternFill></fill>' + // 6 stock short (as DISPATCH NO)
+    '<fill><patternFill patternType="solid"><fgColor rgb="FFFFC000"/><bgColor indexed="64"/></patternFill></fill></fills>' + // 7 stock check
     '<borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border>' + BORDER + "</borders>" +
     '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
-    '<cellXfs count="10"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>' +
+    '<cellXfs count="17"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>' +
     xf(0, 2, 2, 1) + // 1 CWS header
     xf(0, 1, 3, 1) + // 2 CWS grey band
     xf(0, 1, 0, 1) + // 3 CWS cell
@@ -418,6 +460,9 @@
     xf(0, 3, 0, 1) + // 7 Retail cell
     xf(166, 3, 0, 1) + // 8 Retail DATE (d/mm/yyyy)
     xf(167, 3, 0, 1) + // 9 Retail DELIVERY / SHIP DATE / COLLECTION (d/m/yyyy, as the tracker)
+    stockXf(1, 5) + stockXf(1, 6) + stockXf(1, 7) + // 10-12 CWS STOCK: ready, short, check
+    stockXf(3, 5) + stockXf(3, 6) + stockXf(3, 7) + // 13-15 Retail STOCK
+    xf(168, 1, 0, 1) + // 16 CWS DISPATCH (the tracker's d/m/yy, 2/12/2026)
     "</cellXfs>" +
     '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>' +
     '<dxfs count="2">' +
@@ -432,7 +477,7 @@
       { name: "xl/_rels/workbook.xml.rels", data: '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">' + sheets.map((s, i) => '<Relationship Id="rId' + (i + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet' + (i + 1) + '.xml"/>').join("") + '<Relationship Id="rId' + (sheets.length + 1) + '" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/styles" Target="styles.xml"/></Relationships>' },
       { name: "xl/styles.xml", data: STYLES_XML },
     ];
-    sheets.forEach((s, i) => files.push({ name: "xl/worksheets/sheet" + (i + 1) + ".xml", data: sheetXml(s.header, s.rows, s.widths, s.look, s.header.indexOf("DISPATCH")) }));
+    sheets.forEach((s, i) => files.push({ name: "xl/worksheets/sheet" + (i + 1) + ".xml", data: sheetXml(s.header, s.rows, s.widths, s.look, s.header.indexOf("DISPATCH"), s.header.indexOf("STOCK")) }));
     return zip(files);
   }
 
@@ -611,6 +656,11 @@
     // courier: a guess for orders not shipped yet (COURIER is the 5th CWS column).
     let cwsAll = cwsRows(orders, info);
     if (opts && opts.courier) cwsAll = cwsAll.map((r) => (r[4] ? r : r.slice(0, 4).concat(opts.courier, r.slice(5))));
+    // guessCourier: the same guess for many orders, one search for all their customers (2/12/2026).
+    if (opts && opts.guessCourier) {
+      const usual = usualCouriers(orders.filter((o) => info[o] && !info[o].isTO && !info[o].courier).map((o) => info[o].customerId));
+      cwsAll = cwsAll.map((r) => (r[4] ? r : r.slice(0, 4).concat(usual[(info[r[1]] || {}).customerId] || "", r.slice(5))));
+    }
     // From an order's page, PICK QTY is left empty too (not needed; the cell stays so WAVE lines up).
     const cws = opts && opts.fromOrder ? cwsAll.map((r) => r.slice(1).map((v, i) => (i === 8 ? "" : v))) : cwsAll;
     const retail = opts && opts.fromOrder ? retailRows(orders, info).map((r) => r.slice(2)) : retailRows(orders, info);
@@ -629,8 +679,14 @@
       copy: (btn) => copyText([cws.length ? tabbed(cws) : "", retail.length ? tabbed(retail) : ""].filter(Boolean).join("\n\n"), btn),
       download: (name) => {
         const sheets = [];
-        if (cws.length) sheets.push({ name: "CWS", header: CWS_COLS, rows: cws, widths: CWS_WIDTHS, look: "cws" });
-        if (retail.length) sheets.push({ name: "Retail", header: RETAIL_COLS, rows: retail, widths: RETAIL_WIDTHS, look: "retail" });
+        // opts.stock = { order: "Ready" | "Short: ..." | "Check: ..." } from the Pending Orders page:
+        // one STOCK column after the tracker's own columns, so the rest still lines up (2/12/2026).
+        const st = opts && opts.stock;
+        const withStock = (rows, key) => (st ? rows.map((r) => r.concat(st[r[key]] || "")) : rows);
+        const head = (cols) => (st ? cols.concat("STOCK") : cols);
+        const wide = (w) => (st ? w.concat(30) : w);
+        if (cws.length) sheets.push({ name: "CWS", header: head(CWS_COLS), rows: withStock(cws, 1), widths: wide(CWS_WIDTHS), look: "cws" });
+        if (retail.length) sheets.push({ name: "Retail", header: head(RETAIL_COLS), rows: withStock(retail, 2), widths: wide(RETAIL_WIDTHS), look: "retail" });
         if (!sheets.length) return;
         const url = URL.createObjectURL(excel(sheets));
         const a = document.createElement("a");
@@ -665,6 +721,27 @@
       if (c) counts[c] = (counts[c] || 0) + 1;
     });
     return Object.keys(counts).sort((a, b) => counts[b] - counts[a])[0] || "";
+  }
+  // The same for many customers: { customerId: courier }.
+  function usualCouriers(customerIds) {
+    const ids = [...new Set(customerIds.filter(Boolean))];
+    const counts = {};
+    for (let i = 0; i < ids.length; i += 10) {
+      search("itemfulfillment", [["entity", "anyof", ids.slice(i, i + 10)], "AND", ["mainline", "is", "T"], "AND", ["status", "anyof", "ItemShip:C"], "AND", ["trandate", "onorafter", "daysago365"]], [
+        col("entity"), col("shipmethod"),
+      ]).forEach((r) => {
+        const name = r.getText("shipmethod");
+        if (!name || /^\$/.test(name.trim())) return;
+        const c = /^custom$/i.test(name) ? "PICKUP" : courierOf(name);
+        const who = r.getValue("entity");
+        if (!c || !who) return;
+        counts[who] = counts[who] || {};
+        counts[who][c] = (counts[who][c] || 0) + 1;
+      });
+    }
+    const out = {};
+    Object.keys(counts).forEach((who) => (out[who] = Object.keys(counts[who]).sort((a, b) => counts[who][b] - counts[who][a])[0]));
+    return out;
   }
 
   function addCopyRowButton() {

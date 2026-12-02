@@ -460,7 +460,19 @@
     }, 1800);
   }
 
-  function exportListed(fn) {
+  // Each listed order's stock as the Tracker layout Excel shows it (2/12/2026):
+  // "Ready", or "Short: " / "Check: " and every item, as on the page.
+  function stockTexts() {
+    const out = {};
+    if (!lastStock) return out;
+    Object.keys(lastStock).forEach((o) => {
+      const s = lastStock[o];
+      if (!s) return;
+      out[o] = s.state === "ready" ? "Ready" : (s.state === "short" ? "Short: " : "Check: ") + s.lines.map(lineText).join("; ");
+    });
+    return out;
+  }
+  function exportListed(fn, opts) {
     const api = window.__nshOrderExport;
     if (!api) return alert("Export: the export tool didn't load. Reload the extension and refresh this page.");
     const orders = listedOrders();
@@ -468,7 +480,7 @@
     document.body.style.cursor = "progress";
     setTimeout(() => {
       try {
-        const ex = api.trackerExport(orders);
+        const ex = api.trackerExport(orders, opts);
         fn(ex);
         if (ex.missing.length) alert("Export: not found in NetSuite: " + ex.missing.join(", "));
       } catch (err) {
@@ -582,7 +594,7 @@
             const d = new Date();
             const when = String(d.getDate()).padStart(2, "0") + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + d.getFullYear();
             ex.download("Pending Orders" + (filter ? " - " + filterLabel() : "") + " " + when + ".xlsx");
-          });
+          }, { stock: stockTexts() });
         }
     });
   }

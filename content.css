@@ -422,3 +422,7 @@ select.nsh-ship-method:focus { outline: 2px solid #607799; outline-offset: 1px; 
 
 /* Stock quantities ("need 2 · have 0") never split across lines (27/11/2026) */
 .nsh-ps-qty { white-space: nowrap; }
+
+/* Select-all box in a tick-box column's header (2/12/2026) */
+.nsh-th-all { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; font: inherit; color: inherit; margin: 0; }
+.nsh-th-all input { margin: 0; }

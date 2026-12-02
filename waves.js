@@ -284,8 +284,10 @@
 
   // known = { order: ["50009"] }: waves each order already had at Check List.
   // skip = the same shape, for orders the user chose not to wave again.
-  function buildJob(parsed, tn, ids, skip, known) {
+  // leftOut = orders unticked under Wave on the check list (2/12/2026, like Ship Orders).
+  function buildJob(parsed, tn, ids, skip, known, leftOut) {
     const already = skip || {};
+    const out = leftOut || new Set();
     return {
       id: Date.now().toString(36) + Math.random().toString(36).slice(2, 6),
       created: Date.now(),
@@ -303,6 +305,7 @@
         if (already[order] && already[order].length) {
           return Object.assign(base, { note: "Already has wave " + already[order].join(", ") + ". Not waved again." });
         }
+        if (out.has(order)) return Object.assign(base, { note: "Left out." });
         return Object.assign(base, { state: "pending" });
       }),
     };
@@ -484,6 +487,7 @@
     const ids = {};
     const store = {}; // TO -> its store (To Location), for the 1/N ticket blocks
     const state = {}; // SO -> its ship-to state as the ticket code (VIC, NSW...), 2/12/2026
+    const names = {}; // order -> customer (SO) or store (TO), shown like Ship Orders (2/12/2026)
     if (typeof window.nlapiSearchRecord !== "function") return null;
     for (let i = 0; i < orders.length; i += 50) {
       const any = [];
@@ -496,7 +500,7 @@
           "transaction",
           null,
           [any, "AND", ["mainline", "is", "T"], "AND", ["type", "anyof", ["TrnfrOrd", "SalesOrd"]]],
-          [new window.nlobjSearchColumn("tranid"), new window.nlobjSearchColumn("transactionnumber"), new window.nlobjSearchColumn("transferlocation"), new window.nlobjSearchColumn("shipstate")]
+          [new window.nlobjSearchColumn("tranid"), new window.nlobjSearchColumn("transactionnumber"), new window.nlobjSearchColumn("transferlocation"), new window.nlobjSearchColumn("shipstate"), new window.nlobjSearchColumn("entity")]
         ) || [];
       res.forEach((r) => {
         const tranid = (r.getValue("tranid") || "").toUpperCase();
@@ -506,10 +510,11 @@
           ids[tranid] = r.getId();
           if (tranid.startsWith("TO")) store[tranid] = r.getText("transferlocation") || "";
           else state[tranid] = stateCode(r.getValue("shipstate"));
+          names[tranid] = tranid.startsWith("TO") ? String(store[tranid] || "").replace(/^Stores\s*:\s*/i, "") : r.getText("entity") || "";
         }
       });
     }
-    return { tn: map, ids, loc: lookupLocations(ids), store, state };
+    return { tn: map, ids, loc: lookupLocations(ids), store, state, names };
   }
 
   // Which warehouse each order is waved at. Sales orders: where their stock lines
@@ -1187,76 +1192,133 @@
         const mixed = toWave.filter((o) => loc[o] && loc[o].mixed);
         if (mixed.length) warnings.push("Stock at two warehouses (waved at KBH Warehouse only; wave the other part by hand):\n  " + mixed.join("\n  "));
         const elsewhere = toWave.filter((o) => loc[o] && loc[o].id !== KBH_WAREHOUSE);
-        // Orders with an older wave may still have lines left to wave (e.g. stock
-        // that came back in), so ask rather than always skip.
-        let reWave = false;
-        if (waved.length) {
-          reWave = confirm(
-            (warnings.length ? "Check your list before you carry on.\n\n" + warnings.join("\n\n") + "\n\n" : "") +
-              "These already have a wave in NetSuite:\n" +
-              waved.map((o) => "  " + o + " (wave " + already[o].join(", ") + ")").join("\n") +
-              "\n\nOK = wave them again (only if they still have lines to pick).\nCancel = skip them."
-          );
-        } else if (warnings.length) {
-          alert("Check your list before you carry on.\n\n" + warnings.join("\n\n"));
-        }
-        if (reWave) toWave.splice(0, toWave.length, ...parsed.good.filter((o) => tn[o]));
-
-        box.innerHTML =
-          (toWave.length
-            ? "<p><b>" + toWave.length + " wave" + (toWave.length > 1 ? "s" : "") + " will be created, in this order:</b> " +
-              toWave.map((o) => esc(o) + (poOf[o] ? " (PO " + esc(poOf[o]) + ")" : "")).join(", ") + "</p>"
-            : '<p class="nsh-wave-warn">None of these can be waved.</p>') +
-          (conv.missing.length ? '<p class="nsh-wave-warn">No TO in NetSuite for PO ' + conv.missing.map(esc).join(", ") + "</p>" : "") +
-          (elsewhere.length
-            ? '<p class="nsh-wave-hint">Waved at their own warehouse: ' + elsewhere.map((o) => esc(o) + " (" + esc(loc[o].name) + ")").join(", ") + "</p>"
-            : "") +
-          (parsed.dupes.length ? '<p class="nsh-wave-warn">Duplicates: ' + parsed.dupes.map(esc).join(", ") + ". One wave each, copied to every row they're on.</p>" : "") +
-          (waved.length
-            ? '<p class="nsh-wave-warn">Already have a wave' + (reWave ? ", waving again: " : ", skipped: ") +
-              waved.map((o) => esc(o) + " (" + esc(already[o].join(", ")) + ")").join(", ") + "</p>"
-            : "") +
-          (missing.length ? '<p class="nsh-wave-warn">Not found in NetSuite: ' + missing.map(esc).join(", ") + "</p>" : "") +
-          (parsed.bad.length ? '<p class="nsh-wave-warn">Ignored: ' + parsed.bad.map(esc).join(", ") + "</p>" : "") +
-          (toWave.length
-            ? delBoxes(toWave, {}, found.store) +
-              '<label class="nsh-print-stamp"><input type="checkbox" id="nsh-wave-autoprint"' + (localStorage.getItem("nshWavesAutoPrint") === "1" ? " checked" : "") + '> Send the picking tickets to AutoPrint when the waves are done</label>' +
-              '<div class="nsh-wave-actions"><button type="button" class="nsh-primary" id="nsh-wave-go">Create ' +
-              toWave.length + " Wave" + (toWave.length > 1 ? "s" : "") + "</button></div>"
-            : "");
-        const readDels = wireDelBoxes(box);
-        // The AutoPrint tick is remembered in this browser (26/11/2026).
-        const apBox = box.querySelector("#nsh-wave-autoprint");
-        if (apBox)
-          apBox.onchange = () => {
-            try {
-              localStorage.setItem("nshWavesAutoPrint", apBox.checked ? "1" : "0");
-            } catch (e) {}
-          };
-        const go = box.querySelector("#nsh-wave-go");
-        if (go) {
-          go.onclick = async () => {
-            const cur = readJob();
-            if (cur && !cur.stopped && !isFinished(cur)) {
-              alert("Another bulk wave run is still going. Stop it or wait for it to finish first.");
-              return renderPanel();
-            }
-            go.disabled = true;
-            const started = await updateJob((cur) => {
-              if (cur && !cur.stopped && !isFinished(cur)) return false;
-              const autoPrint = !!(box.querySelector("#nsh-wave-autoprint") || {}).checked;
-              writeJob(Object.assign(buildJob(parsed, tn, found.ids, reWave ? {} : already, already), { loc: found.loc || {}, autoPrint, printState: "", del: readDels(), store: found.store || {}, state: found.state || {} }));
-              return true;
-            });
-            if (!started) {
-              alert("Another bulk wave run is still going. Stop it or wait for it to finish first.");
-              return renderPanel();
-            }
-            // The frames join the run that was just saved; this page only shows progress.
-            openHelpers(1 + helpersFor(toWave.length));
-            renderPanel();
-          };
-        }
+        // 2/12/2026 (work like Ship Orders): the check list is a table with a Wave tick
+        // box per order (orders that already have a wave start unticked; tick to wave again,
+        // e.g. stock came back in), Customer, current wave, Code and a Print tick box. Problems
+        // show on their row. Unticked = left out. Ticks, codes and dates carry into the run.
+        if (warnings.length) alert("Check your list before you carry on.\n\n" + warnings.join("\n\n"));
+        const found_ = parsed.good.filter((o) => tn[o]);
+        const waveTick = new Set(toWave);
+        const printTick = {};
+        const codePick = {};
+        let dels = {};
+        const codeJob = { codes: codePick, pasteCodes: parsed.codes || {}, state: found.state || {} };
+        const mixedSet = new Set(mixed);
+        const noteOf = (o) => {
+          if (!tn[o]) return "Not found in NetSuite. Typo?";
+          const bits = [];
+          if (already[o]) bits.push("Already has wave " + already[o].join(", ") + (waveTick.has(o) ? ". Waving again." : ". Tick Wave to wave it again."));
+          else if (!waveTick.has(o)) bits.push("Left out.");
+          if (mixedSet.has(o)) bits.push("Stock at two warehouses: waved at KBH Warehouse only.");
+          else if (loc[o] && loc[o].id !== KBH_WAREHOUSE) bits.push("Waved at " + loc[o].name + ".");
+          if (parsed.dupes.includes(o)) bits.push("Listed " + parsed.all.filter((x) => x === o).length + " times: one wave, copied to every row.");
+          return bits.join(" ");
+        };
+        const printOn = (o) => (printTick[o] !== undefined ? printTick[o] : waveTick.has(o));
+        const draw = () => {
+          const waving = found_.filter((o) => waveTick.has(o));
+          const printing = found_.filter(printOn);
+          const hasSO = found_.some((o) => o.startsWith("SO"));
+          box.innerHTML =
+            (parsed.good.length
+              ? '<table class="nsh-wave-table"><tr>' + thAll("nsh-wc-wave-all", "Wave", waving.length, found_.length) + "<th>Order</th><th>Customer</th><th>Has wave</th>" + (hasSO ? "<th>Code</th>" : "") + thAll("nsh-wc-print-all", "Print", printing.length, found_.length) + "<th></th></tr>" +
+                parsed.good
+                  .map((o) => {
+                    const ok = !!tn[o];
+                    const cls = !ok ? "nsh-wave-bad" : !waveTick.has(o) ? "nsh-wave-wait" : already[o] || mixedSet.has(o) ? "nsh-wave-dupe" : "";
+                    const box_ = (c, on) => (ok ? '<input type="checkbox" class="' + c + '" data-order="' + esc(o) + '"' + (on ? " checked" : "") + ">" : "");
+                    return (
+                      '<tr class="' + cls + '"><td>' + box_("nsh-wc-wave", waveTick.has(o)) + "</td>" +
+                      "<td>" + esc(o) + (poOf[o] ? ' <span class="nsh-wave-hint">(PO ' + esc(poOf[o]) + ")</span>" : "") + "</td>" +
+                      "<td>" + esc((found.names || {})[o] || "") + "</td>" +
+                      "<td>" + esc(already[o] ? already[o].join(", ") : "") + "</td>" +
+                      (hasSO ? "<td>" + (ok && o.startsWith("SO") ? codeSelect(o, pickedCode(codeJob, o)) : "") + "</td>" : "") +
+                      "<td>" + box_("nsh-wc-print", printOn(o)) + "</td>" +
+                      "<td>" + esc(noteOf(o)) + "</td></tr>"
+                    );
+                  })
+                  .join("") +
+                "</table>"
+              : "") +
+            (conv.missing.length ? '<p class="nsh-wave-warn">No TO in NetSuite for PO ' + conv.missing.map(esc).join(", ") + "</p>" : "") +
+            (parsed.bad.length ? '<p class="nsh-wave-warn">Ignored: ' + parsed.bad.map(esc).join(", ") + "</p>" : "") +
+            (found_.length
+              ? delBoxes(printing, dels, found.store) +
+                '<label class="nsh-print-stamp"><input type="checkbox" id="nsh-wave-autoprint"' + (localStorage.getItem("nshWavesAutoPrint") === "1" ? " checked" : "") + "> Send the ticked picking tickets to AutoPrint when the waves are done</label>" +
+                '<div class="nsh-wave-actions"><button type="button" class="nsh-primary" id="nsh-wave-go"' + (waving.length ? "" : " disabled") + ">Create " +
+                waving.length + " Wave" + (waving.length === 1 ? "" : "s") + "</button></div>"
+              : '<p class="nsh-wave-warn">None of these can be waved.</p>');
+          const readDels = wireDelBoxes(box, (d) => (dels = d));
+          wireCodeBoxes(box, (c) => {
+            Object.keys(codePick).forEach((k) => delete codePick[k]);
+            Object.assign(codePick, c);
+          });
+          wireAll(box, "nsh-wc-wave-all", (on) => {
+            dels = readDels();
+            found_.forEach((o) => (on ? waveTick.add(o) : waveTick.delete(o)));
+            draw();
+          });
+          wireAll(box, "nsh-wc-print-all", (on) => {
+            dels = readDels();
+            found_.forEach((o) => (printTick[o] = on));
+            draw();
+          });
+          box.querySelectorAll(".nsh-wc-wave").forEach((cb) =>
+            (cb.onchange = () => {
+              dels = readDels();
+              if (cb.checked) waveTick.add(cb.dataset.order);
+              else waveTick.delete(cb.dataset.order);
+              draw();
+            }));
+          box.querySelectorAll(".nsh-wc-print").forEach((cb) =>
+            (cb.onchange = () => {
+              dels = readDels();
+              printTick[cb.dataset.order] = cb.checked;
+              draw();
+            }));
+          // The AutoPrint tick is remembered in this browser (26/11/2026).
+          const apBox = box.querySelector("#nsh-wave-autoprint");
+          if (apBox)
+            apBox.onchange = () => {
+              try {
+                localStorage.setItem("nshWavesAutoPrint", apBox.checked ? "1" : "0");
+              } catch (e) {}
+            };
+          const go = box.querySelector("#nsh-wave-go");
+          if (go) {
+            go.onclick = async () => {
+              const cur = readJob();
+              if (cur && !cur.stopped && !isFinished(cur)) {
+                alert("Another bulk wave run is still going. Stop it or wait for it to finish first.");
+                return renderPanel();
+              }
+              go.disabled = true;
+              // Already-waved orders that are ticked get waved again; the rest of them are skipped.
+              const skip = {};
+              Object.keys(already).forEach((o) => !waveTick.has(o) && (skip[o] = already[o]));
+              const leftOut = new Set(found_.filter((o) => !waveTick.has(o) && !already[o]));
+              const print = {};
+              found_.forEach((o) => (print[o] = printOn(o)));
+              const started = await updateJob((cur) => {
+                if (cur && !cur.stopped && !isFinished(cur)) return false;
+                const autoPrint = !!(box.querySelector("#nsh-wave-autoprint") || {}).checked;
+                writeJob(Object.assign(buildJob(parsed, tn, found.ids, skip, already, leftOut), {
+                  loc: found.loc || {}, autoPrint, printState: "", del: readDels(), store: found.store || {}, state: found.state || {}, names: found.names || {},
+                  print, codes: Object.assign({}, codePick),
+                }));
+                return true;
+              });
+              if (!started) {
+                alert("Another bulk wave run is still going. Stop it or wait for it to finish first.");
+                return renderPanel();
+              }
+              // The frames join the run that was just saved; this page only shows progress.
+              openHelpers(1 + helpersFor(waving.length));
+              renderPanel();
+            };
+          }
+        };
+        draw();
       }, 30);
     };
   }
@@ -1298,6 +1360,44 @@
     wireWaveClicks(panel);
   }
 
+  // Select-all box in a tick-box column's header (2/12/2026): ticked when every box is,
+  // a dash when only some are. n = ticked, total = boxes in the column.
+  const thAll = (cls, label, n, total) =>
+    "<th>" + (total ? '<label class="nsh-th-all"><input type="checkbox" class="' + cls + '"' + (n === total ? " checked" : "") + ' data-some="' + (n > 0 && n < total ? 1 : 0) + '" title="Tick or untick them all"> ' : "") + label + (total ? "</label>" : "") + "</th>";
+  const wireAll = (root, cls, onSet) => {
+    const b = root.querySelector("." + cls);
+    if (!b) return;
+    b.indeterminate = b.dataset.some === "1";
+    b.onchange = () => onSet(b.checked);
+  };
+  // Print column (2/12/2026, like Ship Orders' Ship box): every order NetSuite found can get a
+  // ticket once it's not being worked on. Waved ones start ticked; the rest start unticked and,
+  // ticked, print with NO WAVE (or the wave they already had). job.print = { order: true|false }.
+  function canPrint(job, o) {
+    const it = job.items.find((x) => x.order === o);
+    return !!(job.tn && job.tn[o]) && !!it && it.state !== "pending" && !ACTIVE.includes(it.state);
+  }
+  function printTicked(job, o) {
+    if (!canPrint(job, o)) return false;
+    const v = (job.print || {})[o];
+    if (v !== undefined) return v;
+    const it = job.items.find((x) => x.order === o);
+    return it.state === "done";
+  }
+  function ticketList(job) {
+    const seen = new Set();
+    return job.all.filter((o) => !seen.has(o) && seen.add(o) && printTicked(job, o));
+  }
+  // A row that prints with no wave shows NO WAVE, and copies as 0 (2/12/2026).
+  function showsNoWave(job, it, o) {
+    return !!it && !it.wave && printTicked(job, o) && it.state !== "done" && !/Already has wave/.test(it.note || "");
+  }
+  // What the copy buttons give for each order: its wave, 0 for NO WAVE, else blank.
+  function copyWaves(job) {
+    const waveOf = {};
+    job.items.forEach((it) => (waveOf[it.order] = it.state === "done" ? it.wave : showsNoWave(job, it, it.order) ? "0" : ""));
+    return waveOf;
+  }
   function resultsTable(job) {
     const itemByOrder = {};
     job.items.forEach((it) => (itemByOrder[it.order] = it));
@@ -1306,11 +1406,14 @@
     lines.forEach((o) => (count[o] = (count[o] || 0) + 1));
     const nthSeen = {};
     // Code column (2/12/2026): corporate tickets only, on each order's first row.
-    const hasCode = lines.some((o) => o.startsWith("SO") && itemByOrder[o] && itemByOrder[o].state === "done");
+    const hasCode = lines.some((o) => o.startsWith("SO") && canPrint(job, o));
     const codeCell = (o, it, nth) =>
-      !hasCode ? "" : "<td>" + (o.startsWith("SO") && it.state === "done" && nth === 1 ? codeSelect(o, pickedCode(job, o)) : "") + "</td>";
+      !hasCode ? "" : "<td>" + (o.startsWith("SO") && canPrint(job, o) && nth === 1 ? codeSelect(o, pickedCode(job, o)) : "") + "</td>";
+    const hasPrint = lines.some((o) => canPrint(job, o));
+    const printCell = (o, nth) =>
+      !hasPrint ? "" : "<td>" + (canPrint(job, o) && nth === 1 ? '<input type="checkbox" class="nsh-wave-print" data-order="' + esc(o) + '"' + (printTicked(job, o) ? " checked" : "") + ' title="Print this ticket">' : "") + "</td>";
     return (
-      '<table class="nsh-wave-table"><tr><th>Order</th><th>Wave</th>' + (hasCode ? "<th>Code</th>" : "") + "<th></th></tr>" +
+      '<table class="nsh-wave-table"><tr>' + (hasPrint ? thAll("nsh-wave-print-all", "Print", ticketList(job).length, [...new Set(lines.filter((o) => canPrint(job, o)))].length) : "") + "<th>Order</th><th>Customer</th><th>Wave</th>" + (hasCode ? "<th>Code</th>" : "") + "<th></th></tr>" +
       lines
         .map((o) => {
           const it = itemByOrder[o] || { state: "skipped", note: "" };
@@ -1336,8 +1439,8 @@
             ? '<a class="nsh-order-link" href="/app/accounting/transactions/transaction.nl?id=' + encodeURIComponent(id) + '">' + esc(o) + "</a>"
             : '<a class="nsh-order-link nsh-order-lookup" href="#" data-order="' + esc(o) + '">' + esc(o) + "</a>";
           return (
-            '<tr class="' + cls + '"><td>' + orderCell + "</td><td>" +
-            (it.wave ? '<span class="nsh-copyable nsh-wave-num" title="Click to copy">' + esc(it.wave) + "</span>" : "-") +
+            '<tr class="' + cls + '">' + printCell(o, nth) + "<td>" + orderCell + "</td><td>" + esc((job.names || {})[o] || "") + "</td><td>" +
+            (it.wave ? '<span class="nsh-copyable nsh-wave-num" title="Click to copy">' + esc(it.wave) + "</span>" : showsNoWave(job, it, o) ? "NO WAVE" : "-") +
             "</td>" + codeCell(o, it, nth) + "<td>" + esc(note) + "</td></tr>"
           );
         })
@@ -1512,10 +1615,8 @@
 
   function renderResults(panel, job) {
     panelMode = "results";
-    const waveOf = {};
-    job.items.forEach((it) => (waveOf[it.order] = it.state === "done" ? it.wave : ""));
-    const seenT = new Set();
-    const ticketOrders = job.all.filter((o) => waveOf[o] && !seenT.has(o) && seenT.add(o));
+    const waveOf = copyWaves(job);
+    const ticketOrders = ticketList(job);
     const remaining = job.items.filter((x) => x.state === "pending" || ACTIVE.includes(x.state) || (x.state === "error" && !x.wave)).length;
     const dupeLines = job.all.length - new Set(job.all).size;
     const problems = job.items.filter((x) => x.state === "skipped" || x.state === "error" || x.note === "Out of order").length;
@@ -1533,7 +1634,7 @@
       '<button type="button"' + (job.stopped && remaining ? "" : ' class="nsh-primary"') + ' id="nsh-wave-copy">Copy Wave Numbers</button>' +
       '<button type="button" id="nsh-wave-copy-both">Copy Orders + Waves</button>' +
       '<button type="button" id="nsh-wave-new">New Batch</button></div>' +
-      (doneCount(job)
+      (job.all.some((o) => canPrint(job, o))
         ? '<div class="nsh-wave-actions">' +
           '<button type="button" id="nsh-wave-tickets-auto">Send Tickets to AutoPrint</button>' +
           '<button type="button" id="nsh-wave-tickets-print">Print Tickets</button>' +
@@ -1548,6 +1649,25 @@
     const delsBox = panel.querySelector("#nsh-wave-dels");
     if (delsBox) wireDelBoxes(delsBox, (d) => updateJob((j) => j && (j.del = d)));
     wireCodeBoxes(panel, (c) => updateJob((j) => j && (j.codes = c)));
+    wireAll(panel, "nsh-wave-print-all", (on) =>
+      updateJob((j) => {
+        if (!j) return;
+        j.print = Object.assign({}, j.print);
+        j.all.forEach((o) => canPrint(j, o) && (j.print[o] = on));
+      }).then(() => {
+        const j = readJob();
+        if (j) renderResults(panel, j);
+      }));
+    // Ticking or unticking a ticket redraws the panel, so the date boxes and buttons follow.
+    panel.querySelectorAll(".nsh-wave-print").forEach((b) =>
+      (b.onchange = () =>
+        updateJob((j) => {
+          if (!j) return;
+          j.print = Object.assign({}, j.print, { [b.dataset.order]: b.checked });
+        }).then(() => {
+          const j = readJob();
+          if (j) renderResults(panel, j);
+        })));
     panel.querySelector("#nsh-wave-copy").onclick = (e) => copy(job.all.map((o) => waveOf[o] || "").join("\n"), e.target);
     panel.querySelector("#nsh-wave-copy-both").onclick = (e) =>
       copy(job.all.map((o) => o + "\t" + (waveOf[o] || "")).join("\n"), e.target);
@@ -1556,7 +1676,7 @@
     const status = panel.querySelector("#nsh-wave-print-status");
     const ticketBtn = (id, fn) => {
       const b = panel.querySelector(id);
-      if (b) b.onclick = () => fn(b);
+      if (b) b.onclick = () => (ticketOrders.length ? fn(b) : alert("Bulk waves: tick at least one ticket under Print."));
     };
     ticketBtn("#nsh-wave-tickets-auto", (b) => sendTickets(ticketOrders, status, b));
     ticketBtn("#nsh-wave-tickets-print", async (b) => {
@@ -1686,7 +1806,7 @@
   // Test hook (only when a test sets it up before this script runs).
   if (window.__nshWavesTest) {
     Object.assign(window.__nshWavesTest, {
-      parseOrders, buildJob, claimNext, canSave, earlierPending, cleanupStale, finalIssues, isFinished, helpersFor, resultsTable, codeSelect, pickedCode, stateCode,
+      parseOrders, buildJob, claimNext, canSave, earlierPending, cleanupStale, finalIssues, isFinished, helpersFor, resultsTable, codeSelect, pickedCode, stateCode, canPrint, printTicked, ticketList, copyWaves,
       STALE_MS, CLAIM_STALE_MS, READY_STALE_MS, SAVE_STALE_MS,
     });
     return;

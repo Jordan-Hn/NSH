@@ -88,10 +88,18 @@
       }
       if (orders.length > 1 || !/\t/.test(line)) {
         // A plain list (one or more numbers per line). Flag anything else that looks like a typo.
-        up.split(/[\s,;]+/).filter(Boolean).forEach((t) => {
+        const words = up.split(/[\s,;]+/).filter(Boolean);
+        words.forEach((t) => {
           if (/^(TO|SO)\d+$/.test(t)) add(t);
           else if (orders.length > 1 || /^[A-Z]{1,3}\d+$/.test(t)) bad.push(t);
         });
+        // One order with its code typed after it ("SO123456 VIC", "SO123456 ST"), as Bulk Waves.
+        if (orders.length === 1 && orders[0].startsWith("SO") && !rows[orders[0]]) {
+          const multi = words.some((w) => /^MULTI-?DROP$/.test(w));
+          const state = words.find((w) => STATES.includes(w)) || "";
+          const courier = words.includes("ST") ? "STE" : COURIERS[words.find((w) => COURIERS[w])] || (state ? "CHILL" : "");
+          if (multi || courier) rows[orders[0]] = { state: multi ? "MULTIDROP" : state, courier };
+        }
         return;
       }
       // A tracker row: cells are separated by tabs. Courier and state are whole cells.
@@ -105,6 +113,40 @@
     });
     return { good, bad, dupes, rows };
   }
+
+  // Store POs (2/12/2026, as Bulk Waves): a Givex PO number (9 digits starting 7 or 8) is swapped
+  // for its TO, the transfer order whose memo starts "Givex Purchase Order <n>", so the list keeps
+  // its order. Returns { text, found: { po: to }, missing: [po] }, or null if NetSuite can't be asked.
+  function posToTOs(text) {
+    const pos = [...new Set(String(text).split(/[\s,;]+/).filter((t) => /^[78]\d{8}$/.test(t)))];
+    const found = {};
+    if (!pos.length) return { text, found, missing: [] };
+    if (typeof window.nlapiSearchRecord !== "function") return null;
+    for (let i = 0; i < pos.length; i += 40) {
+      const any = [];
+      pos.slice(i, i + 40).forEach((n, j) => {
+        if (j) any.push("OR");
+        any.push(["memo", "startswith", "Givex Purchase Order " + n]);
+      });
+      (window.nlapiSearchRecord("transferorder", null, [any, "AND", ["mainline", "is", "T"], "AND", ["trandate", "onorafter", "daysago730"]], [new window.nlobjSearchColumn("tranid"), new window.nlobjSearchColumn("memo")]) || []).forEach((r) => {
+        const n = (String(r.getValue("memo")).match(/Givex Purchase Order\s+(\d{9})\b/i) || [])[1];
+        if (n && pos.includes(n) && !found[n]) found[n] = String(r.getValue("tranid")).toUpperCase();
+      });
+    }
+    const swapped = String(text).replace(/(^|[\s,;])([78]\d{8})(?=$|[\s,;])/g, (m, pre, n) => pre + (found[n] || n));
+    return { text: swapped, found, missing: pos.filter((n) => !found[n]) };
+  }
+
+  // Select-all box in a tick-box column's header (2/12/2026): ticked when every box is,
+  // a dash when only some are. n = ticked, total = boxes in the column.
+  const thAll = (cls, label, n, total) =>
+    "<th>" + (total ? '<label class="nsh-th-all"><input type="checkbox" class="' + cls + '"' + (n === total ? " checked" : "") + ' data-some="' + (n > 0 && n < total ? 1 : 0) + '" title="Tick or untick them all"> ' : "") + label + (total ? "</label>" : "") + "</th>";
+  const wireAll = (root, cls, onSet) => {
+    const b = root.querySelector("." + cls);
+    if (!b) return;
+    b.indeterminate = b.dataset.some === "1";
+    b.onchange = () => onSet(b.checked);
+  };
 
   // The code the SOP has written on a corporate ticket (SOP 1, "Mark the picking ticket").
   function courierCode(row) {
@@ -228,7 +270,7 @@
       }
       // For stamps that show the order number or the store / customer (2/12/2026).
       stamps[o].order = o;
-      stamps[o].name = o.startsWith("TO") ? rec.store || "" : rec.customer || "";
+      stamps[o].name = o.startsWith("TO") ? String(rec.store || "").replace(/^Stores\s*:\s*/i, "") : rec.customer || "";
     });
     return stamps;
   }
@@ -470,9 +512,18 @@
     const panel = getPanel();
     const box = panel.querySelector("#nsh-print-confirm");
     const btn = panel.querySelector("#nsh-print-check");
-    const parsed = parseOrders(text);
+    let conv = null;
+    try {
+      conv = posToTOs(text);
+    } catch (err) {}
+    if (!conv) {
+      alert("Bulk print: couldn't look the store POs up in NetSuite. Refresh the page and try again.");
+      return;
+    }
+    const parsed = parseOrders(conv.text);
+    parsed.bad = parsed.bad.filter((t) => !conv.missing.includes(t));
     if (!parsed.good.length) {
-      box.innerHTML = '<p class="nsh-wave-warn">No TO or SO numbers found.</p>';
+      box.innerHTML = '<p class="nsh-wave-warn">No TO or SO numbers found' + (conv.missing.length ? " (no TO found for " + conv.missing.map(esc).join(", ") + ")" : "") + ".</p>";
       return;
     }
     btn.disabled = true;
@@ -492,73 +543,113 @@
       }
       const missing = parsed.good.filter((o) => !info[o]);
       const toPrint = parsed.good.filter((o) => info[o]);
-      const stamps = buildStamps(toPrint, info, parsed.rows);
+      // Print tick boxes and Customer column (2/12/2026, as Bulk Waves). Everything starts ticked;
+      // unticking redraws the list, so store tickets are counted again (1/N) and the date box
+      // moves to the new first ticket. Picked codes and dates are kept across redraws.
+      const all = buildStamps(toPrint, info, parsed.rows);
       const noWave = toPrint.filter((o) => !info[o].wave);
       const badRow = toPrint.filter((o) => o.startsWith("SO") && parsed.rows[o] && !courierCode(parsed.rows[o]));
-      const hasSO = toPrint.some((o) => o.startsWith("SO"));
-      // Code cell: sales orders get a dropdown (state / ST / FW / PU / none).
-      const codeCell = (o) => {
-        const s = stamps[o];
-        if (!o.startsWith("SO")) return esc(s.code || "");
-        const choices = [s.code, stateCode(info[o].state), "ST", "FW", "PU", "MULTIDROP"].filter((c, i, a) => c && a.indexOf(c) === i);
-        return (
-          '<select class="nsh-print-code" data-order="' + esc(o) + '">' +
-          choices.map((c) => '<option value="' + esc(c) + '"' + (c === s.code ? " selected" : "") + ">" + esc(c) + "</option>").join("") +
-          '<option value=""' + (s.code ? "" : " selected") + ">(none)</option></select>" +
-          (s.from === "tracker" ? ' <span class="nsh-wave-hint">from tracker</span>' : "")
-        );
-      };
-
-      // Store tickets (TOs) get the store's delivery date, as "DEL: 2/12" (26/11/2026),
-      // picked here: one date for all, changeable per ticket. Blank = no DEL stamp.
-      const hasTO = toPrint.some((o) => o.startsWith("TO"));
-      // A box only on the first ticket of each store's block (code 1/N): the date goes on that one.
-      const delCell = (o) => (o.startsWith("TO") && /^1\//.test(stamps[o].code || "") ? '<input type="date" class="nsh-print-del" data-order="' + esc(o) + '">' : "");
-
       const warnings = [];
       if (noWave.length) warnings.push("No wave yet (ticket stamped NO WAVE):\n  " + noWave.join("\n  "));
       if (badRow.length) warnings.push("Couldn't read the courier/state from the row (no code stamped):\n  " + badRow.join("\n  "));
       if (parsed.dupes.length) warnings.push("Listed more than once (printed once, in its first spot):\n  " + parsed.dupes.join("\n  "));
       if (missing.length) warnings.push("Not found in NetSuite (skipped):\n  " + missing.join("\n  "));
       if (parsed.bad.length) warnings.push("Not a TO or SO number (ignored):\n  " + parsed.bad.join("\n  "));
+      if (conv.missing.length) warnings.push("Store PO with no TO in NetSuite (skipped):\n  " + conv.missing.join("\n  "));
       if (warnings.length) alert("Check your list before you print.\n\n" + warnings.join("\n\n"));
 
-      box.innerHTML =
-        (toPrint.length
-          ? "<p><b>" + toPrint.length + " ticket" + (toPrint.length > 1 ? "s" : "") + ", in this order:</b></p>" +
-            (hasTO
-              ? '<label class="nsh-label" for="nsh-print-del-all">Delivery date (all store tickets)</label><input type="date" id="nsh-print-del-all">'
-              : "") +
-            '<table class="nsh-wave-table"><tr><th>Order</th><th>Wave</th><th>Code</th>' + (hasTO ? "<th>Delivery</th>" : "") + "</tr>" +
-            toPrint
-              .map((o) => "<tr><td>" + esc(o) + "</td><td>" + esc(stamps[o].wave || "NO WAVE") + "</td><td>" + codeCell(o) + "</td>" + (hasTO ? "<td>" + delCell(o) + "</td>" : "") + "</tr>")
-              .join("") +
-            "</table>" +
-            '<label class="nsh-print-stamp"><input type="checkbox" id="nsh-print-stamp" checked> Stamp the tickets</label>'
-          : '<p class="nsh-wave-warn">None of these can be printed.</p>') +
-        (parsed.dupes.length ? '<p class="nsh-wave-warn">Duplicates (printed once): ' + parsed.dupes.map(esc).join(", ") + "</p>" : "") +
-        (missing.length ? '<p class="nsh-wave-warn">Not found in NetSuite: ' + missing.map(esc).join(", ") + "</p>" : "") +
-        (parsed.bad.length ? '<p class="nsh-wave-warn">Ignored: ' + parsed.bad.map(esc).join(", ") + "</p>" : "") +
-        (toPrint.length
-          ? '<div class="nsh-wave-actions"><button type="button" class="nsh-primary" id="nsh-print-go">Print ' +
-            toPrint.length + " Ticket" + (toPrint.length > 1 ? "s" : "") + "</button></div>"
-          : "");
-      const all = box.querySelector("#nsh-print-del-all");
-      if (all) all.onchange = () => box.querySelectorAll(".nsh-print-del").forEach((inp) => (inp.value = all.value));
-      const go = box.querySelector("#nsh-print-go");
-      if (go) {
-        go.onclick = () => {
-          if (!box.querySelector("#nsh-print-stamp").checked) return build(toPrint, info, text, null);
-          // Use whatever code was picked in each dropdown, and each ticket's delivery date.
-          const texts = {};
-          toPrint.forEach((o) => {
-            const sel = box.querySelector('.nsh-print-code[data-order="' + o + '"]');
-            const del = box.querySelector('.nsh-print-del[data-order="' + o + '"]');
-            texts[o] = { wave: stamps[o].wave, code: sel ? sel.value : stamps[o].code, del: del ? shortDate(del.value) : "", order: o, name: stamps[o].name };
-          });
-          build(toPrint, info, text, texts);
+      const ticked = new Set(toPrint);
+      const codePick = {};
+      const delPick = {};
+      let delAll = "";
+      const poOf = {};
+      Object.keys(conv.found).forEach((po) => (poOf[conv.found[po]] = po));
+      const CODES = ["ST", "FW", "PU", "MULTIDROP", "VIC", "NSW", "QLD", "SA", "WA", "TAS", "NT"];
+      const draw = () => {
+        const list = toPrint.filter((o) => ticked.has(o));
+        const stamps = buildStamps(list, info, parsed.rows);
+        const hasTO = list.some((o) => o.startsWith("TO"));
+        const codeCell = (o) => {
+          if (!ticked.has(o)) return "";
+          const s = stamps[o];
+          if (!o.startsWith("SO")) return esc(s.code || "");
+          const v = codePick[o] !== undefined ? codePick[o] : s.code;
+          const choices = [s.code].concat(CODES).filter((c, i, a) => c && a.indexOf(c) === i);
+          return (
+            '<select class="nsh-print-code" data-order="' + esc(o) + '">' +
+            choices.map((c) => '<option value="' + esc(c) + '"' + (c === v ? " selected" : "") + ">" + esc(c) + "</option>").join("") +
+            '<option value=""' + (v ? "" : " selected") + ">(none)</option></select>" +
+            (s.from === "tracker" ? ' <span class="nsh-wave-hint">from tracker</span>' : "")
+          );
         };
-      }
+        // A date box only on the first ticket of each store's block (code 1/N).
+        const delCell = (o) =>
+          ticked.has(o) && o.startsWith("TO") && /^1\//.test(stamps[o].code || "")
+            ? '<input type="date" class="nsh-print-del" data-order="' + esc(o) + '" value="' + esc(delPick[o] !== undefined ? delPick[o] : delAll) + '">'
+            : "";
+        const name = (o) => all[o].name || "";
+        box.innerHTML =
+          (toPrint.length
+            ? "<p><b>" + list.length + " of " + toPrint.length + " ticket" + (toPrint.length > 1 ? "s" : "") + ", in this order:</b></p>" +
+              (hasTO ? '<label class="nsh-label" for="nsh-print-del-all">Delivery date (all store tickets)</label><input type="date" id="nsh-print-del-all" value="' + esc(delAll) + '">' : "") +
+              '<table class="nsh-wave-table"><tr>' + thAll("nsh-print-all", "Print", list.length, toPrint.length) + "<th>Order</th><th>Customer</th><th>Wave</th><th>Code</th>" + (hasTO ? "<th>Delivery</th>" : "") + "</tr>" +
+              toPrint
+                .map(
+                  (o) =>
+                    '<tr class="' + (ticked.has(o) ? "" : "nsh-wave-wait") + '"><td><input type="checkbox" class="nsh-print-pick" data-order="' + esc(o) + '"' + (ticked.has(o) ? " checked" : "") + ' title="Print this ticket"></td>' +
+                    "<td>" + esc(o) + (poOf[o] ? ' <span class="nsh-wave-hint">(PO ' + esc(poOf[o]) + ")</span>" : "") + "</td><td>" + esc(name(o)) + "</td><td>" + esc(all[o].wave || "NO WAVE") + "</td><td>" + codeCell(o) + "</td>" +
+                    (hasTO ? "<td>" + delCell(o) + "</td>" : "") + "</tr>"
+                )
+                .join("") +
+              "</table>" +
+              '<label class="nsh-print-stamp"><input type="checkbox" id="nsh-print-stamp"' + (draw.stampOff ? "" : " checked") + "> Stamp the tickets</label>"
+            : '<p class="nsh-wave-warn">None of these can be printed.</p>') +
+          (parsed.dupes.length ? '<p class="nsh-wave-warn">Duplicates (printed once): ' + parsed.dupes.map(esc).join(", ") + "</p>" : "") +
+          (missing.length ? '<p class="nsh-wave-warn">Not found in NetSuite: ' + missing.map(esc).join(", ") + "</p>" : "") +
+          (conv.missing.length ? '<p class="nsh-wave-warn">No TO in NetSuite for PO: ' + conv.missing.map(esc).join(", ") + "</p>" : "") +
+          (parsed.bad.length ? '<p class="nsh-wave-warn">Ignored: ' + parsed.bad.map(esc).join(", ") + "</p>" : "") +
+          (toPrint.length
+            ? '<div class="nsh-wave-actions"><button type="button" class="nsh-primary" id="nsh-print-go"' + (list.length ? "" : " disabled") + ">Print " +
+              list.length + " Ticket" + (list.length === 1 ? "" : "s") + "</button></div>"
+            : "");
+        const allBox = box.querySelector("#nsh-print-del-all");
+        if (allBox)
+          allBox.onchange = () => {
+            delAll = allBox.value;
+            Object.keys(delPick).forEach((k) => delete delPick[k]);
+            box.querySelectorAll(".nsh-print-del").forEach((inp) => (inp.value = allBox.value));
+          };
+        box.querySelectorAll(".nsh-print-del").forEach((inp) => (inp.onchange = () => (delPick[inp.dataset.order] = inp.value)));
+        box.querySelectorAll(".nsh-print-code").forEach((sel) => (sel.onchange = () => (codePick[sel.dataset.order] = sel.value)));
+        const stampBox = box.querySelector("#nsh-print-stamp");
+        if (stampBox) stampBox.onchange = () => (draw.stampOff = !stampBox.checked);
+        wireAll(box, "nsh-print-all", (on) => {
+          toPrint.forEach((o) => (on ? ticked.add(o) : ticked.delete(o)));
+          draw();
+        });
+        box.querySelectorAll(".nsh-print-pick").forEach((cb) =>
+          (cb.onchange = () => {
+            if (cb.checked) ticked.add(cb.dataset.order);
+            else ticked.delete(cb.dataset.order);
+            draw();
+          }));
+        const go = box.querySelector("#nsh-print-go");
+        if (go) {
+          go.onclick = () => {
+            if (!list.length) return;
+            if (!box.querySelector("#nsh-print-stamp").checked) return build(list, info, text, null);
+            // Use whatever code was picked in each dropdown, and each ticket's delivery date.
+            const texts = {};
+            list.forEach((o) => {
+              const sel = box.querySelector('.nsh-print-code[data-order="' + o + '"]');
+              const del = box.querySelector('.nsh-print-del[data-order="' + o + '"]');
+              texts[o] = { wave: stamps[o].wave, code: sel ? sel.value : stamps[o].code, del: del ? shortDate(del.value) : "", order: o, name: stamps[o].name };
+            });
+            build(list, info, text, texts);
+          };
+        }
+      };
+      draw();
     }, 30);
   }
 
