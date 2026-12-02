@@ -27,18 +27,45 @@
     SET = JSON.parse(localStorage.getItem("nshSettings") || "{}") || {};
   } catch (e) {}
   const toolOn = (k) => !(SET.tools && SET.tools[k] === false);
+  // Choices a tool also remembers on its own page, and where (3/12/2026: kept in step both ways).
+  const yn = (v) => (v ? "1" : "0");
+  const OWN = { shipAutoPrint: ["nshShipAutoPrint", yn], wavesAutoPrint: ["nshWavesAutoPrint", yn], toSlips: ["nshShipToSlips", yn], pendingView: ["nshPendingLayout", String], stockLabel: ["nshStockLabel", String] };
+  // A page script says "the user picked this here": save it in Settings. The page's own copy
+  // already has it, so this tab's rev is moved on first and nothing is put back over it.
+  window.addEventListener("message", (e) => {
+    const d = e.data;
+    if (e.source !== window || !d || d.nshSetting !== 1 || !OWN[d.key]) return;
+    try {
+      chrome.storage.local.get("nshSettings", (v) => {
+        const s = Object.assign({}, (v && v.nshSettings) || {});
+        if (s[d.key] === d.value) return;
+        s[d.key] = d.value;
+        s.rev = Date.now();
+        try {
+          localStorage.setItem("nshSettingsRev", String(s.rev));
+        } catch (err) {}
+        SET = s;
+        chrome.storage.local.set({ nshSettings: s });
+      });
+    } catch (err) {} // extension reloaded: the page keeps its own copy until the next refresh
+  });
   function applySettings(s) {
     if (!s) return;
     SET = s;
     try {
       localStorage.setItem("nshSettings", JSON.stringify(s));
       if (String(s.rev || "") !== (localStorage.getItem("nshSettingsRev") || "")) {
-        const yn = (v) => (v ? "1" : "0");
-        const own = { shipAutoPrint: ["nshShipAutoPrint", yn], wavesAutoPrint: ["nshWavesAutoPrint", yn], toSlips: ["nshShipToSlips", yn], pendingView: ["nshPendingLayout", String], stockLabel: ["nshStockLabel", String] };
-        Object.keys(own).forEach((k) => {
-          if (s[k] !== undefined) localStorage.setItem(own[k][0], own[k][1](s[k]));
+        let changed = false;
+        Object.keys(OWN).forEach((k) => {
+          if (s[k] === undefined) return;
+          const v = OWN[k][1](s[k]);
+          if (localStorage.getItem(OWN[k][0]) !== v) changed = true;
+          localStorage.setItem(OWN[k][0], v);
         });
         localStorage.setItem("nshSettingsRev", String(s.rev || ""));
+        // Open pages redraw with the new choice straight away (3/12/2026: they read it before
+        // the new settings arrived, so it took a second refresh).
+        if (changed) window.dispatchEvent(new Event("nsh-own-settings"));
       }
     } catch (e) {}
   }

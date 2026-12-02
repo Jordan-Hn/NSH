@@ -170,6 +170,13 @@
 
   // How stock items are named (27/11/2026): product code, name, or both. The Stock field
   // next to View picks it; remembered per browser, and the Home portlet follows it too.
+  // A choice made on this page is also saved in Settings (3/12/2026), so the two never disagree
+  // and a later Settings save doesn't put the old one back. content.js does the saving.
+  const tellSettings = (key, value) => {
+    try {
+      window.postMessage({ nshSetting: 1, key, value }, location.origin);
+    } catch (e) {}
+  };
   const STOCK_LABEL_KEY = "nshStockLabel";
   const STOCK_LABELS = [
     ["both", "Code + name"],
@@ -958,6 +965,7 @@
         try {
           localStorage.setItem(LAYOUT_KEY, v);
         } catch (err) {}
+        tellSettings("pendingView", v);
         show();
         applyLayout(v);
       });
@@ -998,6 +1006,7 @@
         try {
           localStorage.setItem(STOCK_LABEL_KEY, v);
         } catch (err) {}
+        tellSettings("stockLabel", v);
         show();
         if (currentRows) {
           draw(currentRows, lastStock);
@@ -1007,6 +1016,19 @@
     });
     viewField.after(field);
   }
+
+  // Settings changed (here or in another tab): show the new View and Stock choice now (3/12/2026).
+  window.addEventListener("nsh-own-settings", () => {
+    const vi = document.querySelector("#nsh-view-field input");
+    if (vi) vi.value = (LAYOUTS.find((l) => l[0] === layoutNow()) || LAYOUTS[0])[1];
+    const si = document.querySelector("#nsh-stocklabel-field input");
+    if (si) si.value = (STOCK_LABELS.find((l) => l[0] === stockLabelNow()) || STOCK_LABELS[0])[1];
+    applyLayout(layoutNow());
+    if (currentRows) {
+      draw(currentRows, lastStock);
+      applyFilter(currentRows, lastStock, today());
+    }
+  });
 
   // Helper view on/off (24/11/2026: switch between the old and new page).
   // A NetSuite switch next to EDIT in the list's icon bar (a copy of that one; its

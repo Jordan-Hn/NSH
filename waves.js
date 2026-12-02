@@ -1282,6 +1282,7 @@
             apBox.onchange = () => {
               try {
                 localStorage.setItem("nshWavesAutoPrint", apBox.checked ? "1" : "0");
+                tellSettings("wavesAutoPrint", apBox.checked);
               } catch (e) {}
             };
           const go = box.querySelector("#nsh-wave-go");
@@ -1369,6 +1370,13 @@
     if (!b) return;
     b.indeterminate = b.dataset.some === "1";
     b.onchange = () => onSet(b.checked);
+  };
+  // A choice made on this page is also saved in Settings (3/12/2026), so the two never disagree
+  // and a later Settings save doesn't put the old one back. content.js does the saving.
+  const tellSettings = (key, value) => {
+    try {
+      window.postMessage({ nshSetting: 1, key, value }, location.origin);
+    } catch (e) {}
   };
   // Print column (2/12/2026, like Ship Orders' Ship box): every order NetSuite found can get a
   // ticket once it's not being worked on. Waved ones start ticked; the rest start unticked and,

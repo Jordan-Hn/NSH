@@ -454,6 +454,21 @@
     chrome.storage.local.set({ nshSettings: set }, () => location.reload());
   };
 
+  // A choice changed on a tool's page while this page is open (3/12/2026): show it, and keep it,
+  // so a save here doesn't put the old value back.
+  const PAGE_KEYS = ["shipAutoPrint", "wavesAutoPrint", "toSlips", "pendingView", "stockLabel"];
+  chrome.storage.onChanged.addListener((c, area) => {
+    const n = area === "local" && c.nshSettings && c.nshSettings.newValue;
+    if (!n || String(n.rev || "") === String(S.rev || "")) return;
+    PAGE_KEYS.forEach((k) => {
+      if (n[k] === undefined) return;
+      S[k] = n[k];
+      const el = document.querySelector('[data-key="' + k + '"]');
+      if (el) el.type === "checkbox" ? (el.checked = !!n[k]) : (el.value = String(n[k]));
+    });
+    S.rev = n.rev;
+  });
+
   chrome.storage.local.get(["nshSettings", "nshMethodList"], (v) => {
     const saved = v.nshSettings || {};
     if (Array.isArray(v.nshMethodList) && v.nshMethodList.length) ALL_METHODS = v.nshMethodList.map((m) => [String(m.id), String(m.name)]);
