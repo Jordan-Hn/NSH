@@ -191,30 +191,71 @@
 
   // good = unique orders. all = every valid line as pasted (duplicates kept),
   // so copied wave numbers line up with the tracker rows.
+  // codes (2/12/2026) = { SO: "VIC" }: from whole tracker rows (cells split by tabs, one
+  // order number per row), the code for the corporate ticket, read the same way as Bulk Print.
   function parseOrders(text) {
     const seen = new Set();
     const good = [];
     const bad = [];
     const all = [];
     const dupes = [];
-    text
-      .toUpperCase()
-      .split(/[\s,;]+/)
-      .filter(Boolean)
-      .forEach((t) => {
-        if (!/^(TO|SO)\d+$/.test(t)) {
-          bad.push(t);
-          return;
-        }
-        all.push(t);
-        if (seen.has(t)) {
-          if (!dupes.includes(t)) dupes.push(t);
-          return;
-        }
-        seen.add(t);
-        good.push(t);
+    const codes = {};
+    const add = (t) => {
+      all.push(t);
+      if (seen.has(t)) {
+        if (!dupes.includes(t)) dupes.push(t);
+        return;
+      }
+      seen.add(t);
+      good.push(t);
+    };
+    // Tracker rows pasted without a line break between them: split before every order number
+    // after the first, so each keeps its own courier and state (same as Bulk Print).
+    const splitJoined = (line) => {
+      if (!/\t/.test(line)) return [line];
+      const starts = [];
+      const re = /(?:^|[\s,;])((?:SO|TO)\d{5,})(?=\s|$)/g;
+      let m;
+      while ((m = re.exec(line))) starts.push(m.index + m[0].length - m[1].length);
+      if (starts.length < 2) return [line];
+      return starts.map((st, i) => line.slice(i ? st : 0, starts[i + 1] === undefined ? line.length : starts[i + 1]).replace(/[\s,;]+$/, ""));
+    };
+    String(text).toUpperCase().split(/\r?\n/).flatMap(splitJoined).forEach((line) => {
+      const orders = line.match(/\b(TO|SO)\d+\b/g) || [];
+      if (orders.length === 1 && /\t/.test(line)) {
+        // A tracker row: the other cells (names, dates, counts) aren't typos.
+        add(orders[0]);
+        const code = rowCode(line.split("\t").map((c) => c.trim()));
+        if (code && orders[0].startsWith("SO") && !codes[orders[0]]) codes[orders[0]] = code;
+        return;
+      }
+      const tokens = line.split(/[\s,;]+/).filter(Boolean);
+      // One order with its code typed after it ("SO123456 VIC", "SO123456 ST"): keep the code.
+      const isCode = (t) => ROW_STATES.includes(t) || ROW_COURIERS[t] || ["ST", "MULTIDROP", "MULTI-DROP"].includes(t);
+      if (orders.length === 1 && orders[0].startsWith("SO")) {
+        const words = tokens.filter(isCode);
+        const code = rowCode(words) || (words.includes("ST") ? "ST" : "") || (words.find((w) => ROW_STATES.includes(w)) === "ACT" ? "NSW" : words.find((w) => ROW_STATES.includes(w)) || "");
+        if (code && !codes[orders[0]]) codes[orders[0]] = code;
+      }
+      tokens.forEach((t) => {
+        if (/^(TO|SO)\d+$/.test(t)) add(t);
+        else if (!(orders.length === 1 && isCode(t))) bad.push(t);
       });
-    return { good, bad, all, dupes };
+    });
+    return { good, bad, all, dupes, codes };
+  }
+  // The SOP's code for a corporate ticket from a tracker row's cells (as print.js courierCode).
+  const ROW_STATES = ["VIC", "NSW", "QLD", "WA", "SA", "TAS", "ACT", "NT"];
+  const ROW_COURIERS = { CHILL: "CHILL", STE: "STE", STP: "STP", FW: "FW", FREEWAY: "FW", PICKUP: "PICKUP", "PICK UP": "PICKUP", PU: "PICKUP" };
+  function rowCode(cells) {
+    if (cells.some((c) => /^MULTI[\s-]?DROP$/.test(c))) return "MULTIDROP";
+    const state = cells.find((c) => ROW_STATES.includes(c)) || "";
+    const courier = ROW_COURIERS[cells.find((c) => ROW_COURIERS[c])] || "";
+    if (courier === "CHILL") return state === "ACT" ? "NSW" : state;
+    if (courier === "STE" || courier === "STP") return "ST";
+    if (courier === "FW") return "FW";
+    if (courier === "PICKUP") return "PU";
+    return "";
   }
 
   // Store POs (26/11/2026): a Givex PO number (9 digits starting 7 or 8) is swapped for
@@ -252,6 +293,7 @@
       tn,
       ids: ids || {},
       known: known || {},
+      pasteCodes: parsed.codes || {},
       stopped: false,
       stopReason: "",
       alerted: false,
@@ -441,6 +483,7 @@
     const map = {};
     const ids = {};
     const store = {}; // TO -> its store (To Location), for the 1/N ticket blocks
+    const state = {}; // SO -> its ship-to state as the ticket code (VIC, NSW...), 2/12/2026
     if (typeof window.nlapiSearchRecord !== "function") return null;
     for (let i = 0; i < orders.length; i += 50) {
       const any = [];
@@ -453,7 +496,7 @@
           "transaction",
           null,
           [any, "AND", ["mainline", "is", "T"], "AND", ["type", "anyof", ["TrnfrOrd", "SalesOrd"]]],
-          [new window.nlobjSearchColumn("tranid"), new window.nlobjSearchColumn("transactionnumber"), new window.nlobjSearchColumn("transferlocation")]
+          [new window.nlobjSearchColumn("tranid"), new window.nlobjSearchColumn("transactionnumber"), new window.nlobjSearchColumn("transferlocation"), new window.nlobjSearchColumn("shipstate")]
         ) || [];
       res.forEach((r) => {
         const tranid = (r.getValue("tranid") || "").toUpperCase();
@@ -462,10 +505,11 @@
           map[tranid] = digits;
           ids[tranid] = r.getId();
           if (tranid.startsWith("TO")) store[tranid] = r.getText("transferlocation") || "";
+          else state[tranid] = stateCode(r.getValue("shipstate"));
         }
       });
     }
-    return { tn: map, ids, loc: lookupLocations(ids), store };
+    return { tn: map, ids, loc: lookupLocations(ids), store, state };
   }
 
   // Which warehouse each order is waved at. Sales orders: where their stock lines
@@ -1201,7 +1245,7 @@
             const started = await updateJob((cur) => {
               if (cur && !cur.stopped && !isFinished(cur)) return false;
               const autoPrint = !!(box.querySelector("#nsh-wave-autoprint") || {}).checked;
-              writeJob(Object.assign(buildJob(parsed, tn, found.ids, reWave ? {} : already, already), { loc: found.loc || {}, autoPrint, printState: "", del: readDels(), store: found.store || {} }));
+              writeJob(Object.assign(buildJob(parsed, tn, found.ids, reWave ? {} : already, already), { loc: found.loc || {}, autoPrint, printState: "", del: readDels(), store: found.store || {}, state: found.state || {} }));
               return true;
             });
             if (!started) {
@@ -1261,8 +1305,12 @@
     const count = {};
     lines.forEach((o) => (count[o] = (count[o] || 0) + 1));
     const nthSeen = {};
+    // Code column (2/12/2026): corporate tickets only, on each order's first row.
+    const hasCode = lines.some((o) => o.startsWith("SO") && itemByOrder[o] && itemByOrder[o].state === "done");
+    const codeCell = (o, it, nth) =>
+      !hasCode ? "" : "<td>" + (o.startsWith("SO") && it.state === "done" && nth === 1 ? codeSelect(o, pickedCode(job, o)) : "") + "</td>";
     return (
-      '<table class="nsh-wave-table"><tr><th>Order</th><th>Wave</th><th></th></tr>' +
+      '<table class="nsh-wave-table"><tr><th>Order</th><th>Wave</th>' + (hasCode ? "<th>Code</th>" : "") + "<th></th></tr>" +
       lines
         .map((o) => {
           const it = itemByOrder[o] || { state: "skipped", note: "" };
@@ -1290,7 +1338,7 @@
           return (
             '<tr class="' + cls + '"><td>' + orderCell + "</td><td>" +
             (it.wave ? '<span class="nsh-copyable nsh-wave-num" title="Click to copy">' + esc(it.wave) + "</span>" : "-") +
-            "</td><td>" + esc(note) + "</td></tr>"
+            "</td>" + codeCell(o, it, nth) + "<td>" + esc(note) + "</td></tr>"
           );
         })
         .join("") +
@@ -1373,10 +1421,49 @@
     return read;
   }
 
+  // Codes for corporate tickets (2/12/2026): each SO shows the code from the pasted tracker
+  // row, else its ship-to state from NetSuite (as the tickets always had), and can be changed
+  // to ST, FW, PU, MULTIDROP, another state or (none). The ticket gets what's picked.
+  // job.codes = { SO: "ST" | "-" }. Batches from before the state was saved show "State
+  // from NetSuite" (value "") and let print.js look it up.
+  const STATE_NAMES = {
+    VIC: "VIC", VICTORIA: "VIC", NSW: "NSW", "NEW SOUTH WALES": "NSW", QLD: "QLD", QUEENSLAND: "QLD",
+    WA: "WA", "WESTERN AUSTRALIA": "WA", SA: "SA", "SOUTH AUSTRALIA": "SA", TAS: "TAS", TASMANIA: "TAS",
+    ACT: "NSW", "AUSTRALIAN CAPITAL TERRITORY": "NSW", NT: "NT", "NORTHERN TERRITORY": "NT",
+  };
+  function stateCode(x) {
+    return STATE_NAMES[String(x || "").trim().toUpperCase()] || "";
+  }
+  const CODE_CHOICES = [["-", "(none)"], ["ST", "ST"], ["FW", "FW"], ["PU", "PU"], ["MULTIDROP", "MULTIDROP"], ["VIC", "VIC"], ["NSW", "NSW"], ["QLD", "QLD"], ["SA", "SA"], ["WA", "WA"], ["TAS", "TAS"], ["NT", "NT"]];
+  function pickedCode(job, o) {
+    const c = (job.codes || {})[o];
+    if (c !== undefined && c !== "") return c;
+    const pasted = (job.pasteCodes || {})[o];
+    if (pasted) return pasted;
+    if (!job.state) return ""; // older batch: print.js uses the NetSuite state
+    return job.state[o] || "-";
+  }
+  function codeSelect(order, v) {
+    const list = (v === "" ? [["", "State from NetSuite"]] : []).concat(CODE_CHOICES);
+    return '<select class="nsh-code" data-order="' + esc(order) + '">' + list.map(([k, t]) => '<option value="' + k + '"' + (k === v ? " selected" : "") + ">" + t + "</option>").join("") + "</select>";
+  }
+  function wireCodeBoxes(root, onChange) {
+    const boxes = [...root.querySelectorAll(".nsh-code")];
+    const read = () => {
+      const c = {};
+      boxes.forEach((b) => b.value && (c[b.dataset.order] = b.value));
+      return c;
+    };
+    boxes.forEach((b) => (b.onchange = () => onChange(read())));
+  }
+
   let ticketCache = null; // { key, bytes, url, done, failed }
   async function buildTickets(orders, status, btn) {
-    const dels = (readJob() || {}).del || {};
-    const key = orders.join(",") + "|" + JSON.stringify(dels);
+    const job0 = readJob() || {};
+    const dels = job0.del || {};
+    const codes = {};
+    orders.forEach((o) => { if (o.startsWith("SO") && pickedCode(job0, o)) codes[o] = pickedCode(job0, o); });
+    const key = orders.join(",") + "|" + JSON.stringify(dels) + "|" + JSON.stringify(codes);
     if (ticketCache && ticketCache.key === key) return ticketCache;
     if (!window.__nshTickets) {
       alert("Bulk waves: the ticket printer didn't load. Reload the extension and refresh this page.");
@@ -1386,7 +1473,7 @@
     try {
       const res = await window.__nshTickets.ticketsPdf(orders, (i, n) => {
         if (status) status.textContent = i < n ? "Getting picking tickets... " + i + " of " + n : "Joining " + n + " tickets...";
-      }, dels);
+      }, dels, codes);
       if (!res.bytes) throw new Error(res.failed.map((f) => f.order + ": " + f.error).join("; ") || "no tickets");
       const url = URL.createObjectURL(new Blob([res.bytes], { type: "application/pdf" }));
       ticketCache = { key, bytes: res.bytes, url, done: res.done, failed: res.failed };
@@ -1460,6 +1547,7 @@
 
     const delsBox = panel.querySelector("#nsh-wave-dels");
     if (delsBox) wireDelBoxes(delsBox, (d) => updateJob((j) => j && (j.del = d)));
+    wireCodeBoxes(panel, (c) => updateJob((j) => j && (j.codes = c)));
     panel.querySelector("#nsh-wave-copy").onclick = (e) => copy(job.all.map((o) => waveOf[o] || "").join("\n"), e.target);
     panel.querySelector("#nsh-wave-copy-both").onclick = (e) =>
       copy(job.all.map((o) => o + "\t" + (waveOf[o] || "")).join("\n"), e.target);
@@ -1598,7 +1686,7 @@
   // Test hook (only when a test sets it up before this script runs).
   if (window.__nshWavesTest) {
     Object.assign(window.__nshWavesTest, {
-      parseOrders, buildJob, claimNext, canSave, earlierPending, cleanupStale, finalIssues, isFinished, helpersFor,
+      parseOrders, buildJob, claimNext, canSave, earlierPending, cleanupStale, finalIssues, isFinished, helpersFor, resultsTable, codeSelect, pickedCode, stateCode,
       STALE_MS, CLAIM_STALE_MS, READY_STALE_MS, SAVE_STALE_MS,
     });
     return;

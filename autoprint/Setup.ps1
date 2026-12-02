@@ -1,5 +1,10 @@
-﻿# AutoPrint setup: pick this PC's printers, start AutoPrint at login, start it now.
+﻿# AutoPrint setup: lets the browser talk to AutoPrint, starts it at login and now.
 # Run with Setup.cmd (double-click). No admin rights or installs needed.
+# Asks nothing (1/12/2026): printers are picked on NetSuite Helper's Settings page.
+# Until then a first guess is saved: a Zebra for labels, the Windows default printer
+# for pages. Printers already saved and still on this PC are kept.
+# Setup.cmd -Ask = the old questions in this window.
+param([switch]$Ask)
 
 $ErrorActionPreference = 'Stop'
 $here    = $PSScriptRoot
@@ -18,8 +23,8 @@ function Get-Setting($name) {
 }
 function Set-Setting($name, $value) {
     $lines = if (Test-Path $ini) { @(Get-Content $ini) } else {
-        @('; This PC''s AutoPrint printers, saved by Setup.cmd. Updates never replace this file.',
-          '; Run Setup.cmd again to change them. Other settings: settings.default.ini.')
+        @('; This PC''s AutoPrint printers. Updates never replace this file.',
+          '; Change them on NetSuite Helper''s Settings page (Auto Print). Other settings: settings.default.ini.')
     }
     $found = $false
     $lines = $lines | ForEach-Object {
@@ -46,15 +51,29 @@ function Pick-Printer($label, $current, $printers) {
 }
 
 Write-Host "AutoPrint setup" -ForegroundColor Green
-Write-Host "Labels print on the label printer (pallet labels twice). Invoices, packing slips and picking tickets print on the page printer."
 
-$printers = @(Get-CimInstance Win32_Printer | Sort-Object Name | Select-Object -ExpandProperty Name)
+$cim = @(Get-CimInstance Win32_Printer | Sort-Object Name)
+$printers = @($cim | Select-Object -ExpandProperty Name)
 if (-not $printers.Count) { Write-Host "No printers found on this PC." -ForegroundColor Red; exit 1 }
 
-$label = Pick-Printer 'LABELS (e.g. the Zebra)' (Get-Setting 'LabelPrinter') $printers
-$page  = Pick-Printer 'FULL PAGES (invoices, packing slips, picking tickets)' (Get-Setting 'PagePrinter') $printers
-Set-Setting 'LabelPrinter' $label
-Set-Setting 'PagePrinter' $page
+if ($Ask) {
+    Write-Host "Labels print on the label printer (pallet labels twice). Invoices, packing slips and picking tickets print on the page printer."
+    $label = Pick-Printer 'LABELS (e.g. the Zebra)' (Get-Setting 'LabelPrinter') $printers
+    $page  = Pick-Printer 'FULL PAGES (invoices, packing slips, picking tickets)' (Get-Setting 'PagePrinter') $printers
+} else {
+    # Keep what's saved if that printer is still here; otherwise a first guess.
+    # (Get-Setting also reads settings.default.ini, so only trust names that exist here.)
+    $soft = '(?i)PDF|XPS|OneNote|Fax|ZDesigner|Zebra'   # never a page printer
+    $label = Get-Setting 'LabelPrinter'
+    if ($printers -notcontains $label) { $label = @($printers | Where-Object { $_ -match '(?i)ZDesigner|Zebra' })[0] }
+    $page = Get-Setting 'PagePrinter'
+    if ($printers -notcontains $page) {
+        $page = @($cim | Where-Object { $_.Default -and $_.Name -notmatch $soft } | Select-Object -ExpandProperty Name)[0]
+        if (-not $page) { $page = @($printers | Where-Object { $_ -notmatch $soft -and $_ -ne $label })[0] }
+    }
+}
+if ($label) { Set-Setting 'LabelPrinter' $label }
+if ($page) { Set-Setting 'PagePrinter' $page }
 
 if (-not (Test-Path (Join-Path $here 'bin\SumatraPDF\SumatraPDF.exe'))) {
     Write-Host "Warning: bin\SumatraPDF\SumatraPDF.exe is missing from this folder, so nothing can print." -ForegroundColor Yellow
@@ -94,11 +113,11 @@ if (Test-Path $fuji) {
 # And start it now.
 Start-Process -FilePath $conhost -ArgumentList $launchArgs -WorkingDirectory $here -WindowStyle Hidden
 
+$none = '(none yet)'
 Write-Host ""
-Write-Host "Done." -ForegroundColor Green
-Write-Host "  Labels -> $label"
-Write-Host "  Pages  -> $page"
-Write-Host "AutoPrint is running. It starts by itself when you log in and when the browser opens."
-Write-Host "Last step: in the browser's Extensions page, click the reload icon on NetSuite Helper." -ForegroundColor Cyan
-Write-Host "(A red AP? on the button means it isn't connected yet.)"
-Write-Host "Log: $(Join-Path $here 'AutoPrint.log')"
+Write-Host "Done. AutoPrint is running, and starts by itself when you log in and when the browser opens." -ForegroundColor Green
+Write-Host "  Labels -> $(if ($label) { $label } else { $none })"
+Write-Host "  Pages  -> $(if ($page) { $page } else { $none })"
+Write-Host ""
+Write-Host "Next: in NetSuite, open Helper > Settings > Auto Print to pick the right printers." -ForegroundColor Cyan
+Write-Host "(If the Settings page was already open, click Try again there.)"

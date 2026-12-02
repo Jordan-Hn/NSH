@@ -102,16 +102,31 @@
 
   const STATES = ["VIC", "NSW", "QLD", "WA", "SA", "TAS", "ACT", "NT"];
   // Tracker COURIER codes -> shipping method, from Settings' Couriers list (27/11/2026).
-  // "big" = the method for more than 3 cartons or any pallets (Freeway). The order follows
-  // the rules of the courier its method belongs to (courierOfMethod: labels, Chill suburb
-  // check, pickup, sleeve code); a method of no known courier gets no courier rules (OTHER).
+  // Carton rules (1/12/2026): "steps" = [{ from: N cartons, method }], the highest one the
+  // order reaches wins, else the courier's own method; "pallet" = the method for any pallets
+  // ("" = the carton rules decide). Older saved lists have "big" (more than 3 cartons or any
+  // pallets), read as a from-4 step plus the pallet method. The order follows the rules of the
+  // courier its chosen method belongs to (courierOfMethod: labels, Chill suburb check, pickup,
+  // sleeve code); a method of no known courier gets no courier rules (OTHER).
   const DEFAULT_COURIERS = [
     { codes: "CHILL", method: "58051", name: "Chill Refrigerated Transport - General" },
     { codes: "STE", method: "66829", name: "StarTrack Road Express" },
     { codes: "STP", method: "66831", name: "StarTrack Premium" },
-    { codes: "FW, FREEWAY", method: "74678", name: "Freeway Courier <25kg Standard", big: "74679", bigName: "Freeway 1/2 Tonne <500kg Standard" },
+    { codes: "FW, FREEWAY", method: "74678", name: "Freeway Courier <25kg Standard",
+      steps: [{ from: 4, method: "74679", name: "Freeway 1/2 Tonne <500kg Standard" }], pallet: "74679", palletName: "Freeway 1/2 Tonne <500kg Standard" },
     { codes: "PICKUP, PU, PICK UP", method: "28953", name: "Click & Collect" },
   ];
+  function courierRules(c) {
+    const m = (id, name) => ({ id: String(id), name: String(name || "") });
+    let steps = Array.isArray(c.steps) ? c.steps.filter((s) => s && s.method && Number(s.from) >= 1).map((s) => ({ from: Math.floor(Number(s.from)), method: m(s.method, s.name) })) : [];
+    let pallet = c.pallet ? m(c.pallet, c.palletName) : null;
+    if (!Array.isArray(c.steps) && c.big) {
+      steps = [{ from: 4, method: m(c.big, c.bigName) }];
+      pallet = m(c.big, c.bigName);
+    }
+    steps.sort((a, b) => a.from - b.from);
+    return { method: m(c.method, c.name), steps, pallet };
+  }
   // Settings saved by 0.30.0-0.30.2 (method per built-in courier + own couriers) until the
   // Settings page is next opened, which turns them into the one list.
   function oldCourierSettings() {
@@ -132,11 +147,10 @@
   const COURIERS = {};
   (setting("couriers", null) || oldCourierSettings() || DEFAULT_COURIERS).forEach((c) => {
     if (!c || !c.method) return;
-    const m = { id: String(c.method), name: String(c.name || "") };
-    const big = c.big ? { id: String(c.big), name: String(c.bigName || "") } : null;
+    const rules = courierRules(c);
     String(c.codes || "").split(",").forEach((code) => {
       const k = code.trim().toUpperCase();
-      if (k && !COURIERS[k]) COURIERS[k] = { method: m, big };
+      if (k && !COURIERS[k]) COURIERS[k] = rules;
     });
   });
 
@@ -235,6 +249,8 @@
         qtyText,
         dupe: !!seen[so],
       };
+      // Carton rules can pick another courier's method; the order follows that one (1/12/2026).
+      if (row.courierMethods && !(isTO && !cwsLayout)) row.courier = courierOfMethod(methodFor(row).name);
       seen[so] = true;
       rows.push(row);
     });
@@ -248,7 +264,9 @@
     if (row.isTO && !row.cwsLayout) return methodById(setting("toMethod", METHOD.CHILL_EXPRESS.id), METHOD.CHILL_EXPRESS);
     const c = row.courierMethods;
     if (!c) return null;
-    const m = c.big && (row.ctn > 3 || row.plt > 0) ? c.big : c.method;
+    let m = c.method;
+    if (row.plt > 0 && c.pallet) m = c.pallet;
+    else (c.steps || []).forEach((s) => { if ((row.ctn || 0) >= s.from) m = s.method; });
     return { id: m.id, name: m.name };
   }
 
@@ -406,9 +424,9 @@
     const ids = Object.keys(byId);
     for (let i = 0; i < ids.length; i += 40) {
       const chunk = ids.slice(i, i + 40);
-      search("itemfulfillment", [["createdfrom", "anyof", chunk], "AND", ["mainline", "is", "T"]], [col("tranid"), col("createdfrom"), col("statusref"), col("location"), col("custbodyrsc_freight_carrier_consid"), col("custbodyrsc_freight_carrier")]).forEach((r) => {
+      search("itemfulfillment", [["createdfrom", "anyof", chunk], "AND", ["mainline", "is", "T"]], [col("tranid"), col("createdfrom"), col("statusref"), col("location"), col("custbodyrsc_freight_carrier_consid"), col("custbodyrsc_freight_carrier"), col("shipmethod")]).forEach((r) => {
         const o = byId[r.getValue("createdfrom")];
-        if (o) info[o].ifs.push({ id: r.getId(), tranid: r.getValue("tranid"), status: r.getText("statusref"), statusRef: r.getValue("statusref"), location: r.getText("location"), consid: r.getValue("custbodyrsc_freight_carrier_consid"), carrier: r.getText("custbodyrsc_freight_carrier") });
+        if (o) info[o].ifs.push({ id: r.getId(), tranid: r.getValue("tranid"), status: r.getText("statusref"), statusRef: r.getValue("statusref"), location: r.getText("location"), consid: r.getValue("custbodyrsc_freight_carrier_consid"), carrier: r.getText("custbodyrsc_freight_carrier"), shipMethod: r.getText("shipmethod") });
       });
       search("invoice", [["createdfrom", "anyof", chunk], "AND", ["mainline", "is", "T"]], [col("tranid"), col("createdfrom")]).forEach((r) => {
         const o = byId[r.getValue("createdfrom")];
@@ -445,9 +463,21 @@
       const rec = info[row.so];
       const p = { row, rec, method: methodFor(row), code: sleeveCode(row), warn: [] };
       const out = (action, why) => Object.assign(p, { action, why });
+      // Already done (1/12/2026): still skipped, but shows what it shipped with, like a
+      // finished order: the item fulfilment, its method, the sleeve code, connote and invoice.
+      const doneAs = (why, f) => {
+        f = f || rec.ifs.find((x) => x.statusRef === "shipped" && x.consid) || rec.ifs.find((x) => x.statusRef === "shipped");
+        const method = (f && f.shipMethod) || "";
+        let courier = courierOfMethod(method);
+        if (courier === "OTHER" && /custom/i.test(method) && !p.push) courier = "PICKUP"; // shipped on Custom = a pickup
+        if (courier === "OTHER") courier = row.courier;
+        p.done = { iff: f || null, method, connote: (f && f.consid) || row.connote || "", invoice: rec.invoices[0] || null };
+        p.code = p.push ? "" : sleeveCode(Object.assign({}, row, { courier }));
+        return out("skip", why);
+      };
       if (row.dupe) return out("skip", "Listed twice (done once)");
       if (!rec) return out("flag", row.isTO ? "No transfer order with this number" : "No sales order with this number");
-      if (row.connote) return out("skip", "Has a connote already (shipped)");
+      if (row.connote) return doneAs("Has a connote already (shipped)");
       // A store order with no PLT/CTN (the store's other TOs in the delivery): pushed, i.e.
       // Shipped with method Custom and saved, so the store gets its paperwork. No packages,
       // labels or connote (retail SOP 3; 25/11/2026).
@@ -499,9 +529,9 @@
         // Shipped but stuck on Aus Post Express (state problem) and not billed: carry on and fix it.
         const f = ifs[0];
         if (p.push) {
-          return out("skip", "Item fulfilment already Shipped (pushed)");
+          return doneAs("Item fulfilment already Shipped (pushed)", f);
         } else if (row.isTO && f.consid) {
-          return out("skip", "Item fulfilment already Shipped with connote " + f.consid + " (check the tracker)");
+          return doneAs("Item fulfilment already Shipped with connote " + f.consid + " (check the tracker)", f);
         } else if (!rec.invoices.length && !f.consid && row.courier !== "PICKUP") {
           // (a voided consignment leaves the old carrier name behind, so check the connote first)
           p.warn.push("Already shipped with no consignment: the address state is checked, it gets the courier and packages and is saved again, then carries on");
@@ -512,7 +542,7 @@
           p.warn.push("Already shipped (connote " + (f.consid || "none") + ") but not billed: it gets billed and the invoice printed. Labels only if you tick Print labels");
           p.skipLabels = true;
         } else {
-          return out("skip", "Item fulfilment already Shipped (check the tracker)");
+          return doneAs("Item fulfilment already Shipped (check the tracker)", f);
         }
       }
       // Fulfilment location doesn't matter (e.g. Warehouses : Online) as long as the wave is Complete (23/11/2026).
@@ -1758,10 +1788,12 @@
             // Ship tick box (25/11/2026): ticked to start; untick to leave an order out of this run.
             '<tr data-i="' + i + '" class="' + (p.action === "flag" ? "nsh-wave-bad" : p.action === "skip" ? "nsh-wave-wait" : "") + '"><td>' +
             (p.action === "ship" ? '<input type="checkbox" class="nsh-ship-pick" checked aria-label="Ship ' + esc(p.row.so) + '">' : "") +
-            "</td><td>" + orderLink(p) + "</td><td>" + esc(p.row.customer) +
-            "</td><td>" + methodCell(p, i) + (p.push ? "<br>Store order, no packages: marked Shipped only" : p.row.isTO ? "<br>Store order: packing slip, not billed" : p.interflora ? (p.paper === "both" ? "<br>Packing slip and invoice" : "<br>Packing slip, not invoice") : "") +
-            "</td><td>" + esc(pkgText(p.row)) + '</td><td class="nsh-ship-sleeve">' + esc(p.action === "ship" ? p.code : "") + '</td><td><span class="nsh-ship-status">' +
-            esc(p.action === "ship" ? (p.warn.join("; ") || "Ready") : (p.action === "flag" ? "Not shipped: " : "Skipped: ") + p.why) + "</span>" +
+            "</td><td>" + orderLink(p) + (p.done && p.done.iff ? ' <a href="/app/accounting/transactions/itemship.nl?id=' + esc(p.done.iff.id) + '" target="_blank">' + esc(p.done.iff.tranid) + "</a>" : "") + "</td><td>" + esc(p.row.customer) +
+            "</td><td>" + (p.done ? esc(p.done.method) : methodCell(p, i)) + (p.push ? "<br>Store order, no packages: marked Shipped only" : p.done ? "" : p.row.isTO ? "<br>Store order: packing slip, not billed" : p.interflora ? (p.paper === "both" ? "<br>Packing slip and invoice" : "<br>Packing slip, not invoice") : "") +
+            "</td><td>" + esc(pkgText(p.row)) + '</td><td class="nsh-ship-sleeve">' + esc(p.action === "ship" || p.done ? p.code : "") + '</td><td><span class="nsh-ship-status">' +
+            (p.done
+              ? "Already done" + (p.done.connote ? ": connote " + copyable(p.done.connote) : "") + (p.done.invoice ? (p.done.connote ? ", invoice " : ": invoice ") + copyable(p.done.invoice.tranid) : "")
+              : esc(p.action === "ship" ? (p.warn.join("; ") || "Ready") : (p.action === "flag" ? "Not shipped: " : "Skipped: ") + p.why)) + "</span>" +
             // Already shipped by someone (or a run that stopped early): their labels may not be out.
             (p.action === "ship" && p.skipLabels
               ? '<br><label class="nsh-ship-labels"><input type="checkbox" data-order="' + esc(p.row.so) + '"> Print labels too (they didn\'t print)</label>'
@@ -1782,6 +1814,7 @@
     if (flagged.length) msgs.push("Not shipped (do these by hand):\n" + flagged.map((p) => "  " + p.row.so + ": " + p.why).join("\n"));
     if (warned.length) msgs.push("Check these before you start:\n" + warned.map((p) => "  " + p.row.so + ": " + p.warn.join("; ")).join("\n"));
     if (msgs.length) alert("Ship orders: check your list.\n\n" + msgs.join("\n\n"));
+    bindCopyables(box);
     const go = box.querySelector("#nsh-ship-go");
     // Unticking an order greys its row, says "Left out" and updates the button's count.
     const ticked = () => [...box.querySelectorAll(".nsh-ship-pick")].filter((cb) => cb.checked).map((cb) => plans[+cb.closest("tr").dataset.i]);

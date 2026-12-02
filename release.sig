@@ -1,5 +1,5 @@
 {
-    "version":  "0.31.2",
+    "version":  "0.31.14",
     "files":  [
                   {
                       "path":  "autobill.js",
@@ -215,19 +215,19 @@
                   },
                   {
                       "path":  "autoprint\\Restart.ps1",
-                      "sha256":  "6790487138134804E9EEBE48FB1CFFD404AA73213FFB4105E4DCE6D4E2927727"
+                      "sha256":  "8B35FECF3F71188C0A2EAE66B6DBE45AE5EC1495200612FE82D7988545F4FD28"
                   },
                   {
                       "path":  "autoprint\\settings.default.ini",
-                      "sha256":  "CED0F392120744138ECD2F65BD4648F9B2EEC33FFA43319D4B82BB301E316A89"
+                      "sha256":  "10C762434E4E307124798232DE666017D272F71D6F6436FC8C2C8734AA4B6478"
                   },
                   {
                       "path":  "autoprint\\Setup.cmd",
-                      "sha256":  "6D985219C0423FA1D35414A986BE1FD98F57A336D6B88534B822E03F614BD02B"
+                      "sha256":  "37E52060635F7BF289751E806DFBCB7C9736A949BC5626761318EF6B05933E19"
                   },
                   {
                       "path":  "autoprint\\Setup.ps1",
-                      "sha256":  "DC01A87C4E718C65586121D32AB612BE9C6F7D900E04AF18E70CE6A86FC4DD64"
+                      "sha256":  "A7C4582AA1A35EAF8EBBCBA6C15EFB51ED23BCED0DCA24FF582D214792C42895"
                   },
                   {
                       "path":  "autoprint\\Update.ps1",
@@ -235,7 +235,7 @@
                   },
                   {
                       "path":  "background.js",
-                      "sha256":  "C6758511E4248D24B105A9898AAC0FCA84C9116010D3C1EEB0B6D5712479F5A6"
+                      "sha256":  "552BEFFD7CA0DBE8E1705A410B620CD2DB8C1ABC0446AB0715CC2481951AAB40"
                   },
                   {
                       "path":  "bulkopen.js",
@@ -279,7 +279,7 @@
                   },
                   {
                       "path":  "manifest.json",
-                      "sha256":  "D0A06875B58A97145DEC8B12A5ABD83EEEDC958BF84E0E7E01A03E5A0E96902D"
+                      "sha256":  "277BAADEA9BC7F4DB3170948509A6F43F03FC79A41857B7079860A46E543F062"
                   },
                   {
                       "path":  "orders.js",
@@ -287,19 +287,19 @@
                   },
                   {
                       "path":  "print.js",
-                      "sha256":  "530C96E120DC868995F0C341853351A3F19308CF86532A083AFC8F08D68E7522"
+                      "sha256":  "4745474C8AF95211C6BB548E9FFD02FA1DBC2E5932EBE7DCC7181F0912ABCA37"
                   },
                   {
                       "path":  "settings.html",
-                      "sha256":  "F81919224F2A6D90AEFAE0306A6525DE05BF10240D23D60981BADC95DDBA8601"
+                      "sha256":  "2408FD54BE85FFD31C8D348B721748492A6BAEEB41ADDE482904AB3FD2623959"
                   },
                   {
                       "path":  "settings.js",
-                      "sha256":  "959B41920B137AE29C1F6507BE5F6615C0CBB6A2A8B7276D17517FC57A9143D5"
+                      "sha256":  "196945308FF016692F5918D47AF0D4C0025C1FF9A573FBCDAB0A2D0EF47D5B89"
                   },
                   {
                       "path":  "ship.js",
-                      "sha256":  "EDF913885881F795D6087D7FAC0E353B68ED37C0DBC4235344AC9773975EE704"
+                      "sha256":  "902D75E5731CDBE4EDB8E713CE544415B7FD427F0D926ABA76EF4CD4C7B59128"
                   },
                   {
                       "path":  "slip.html",
@@ -315,12 +315,12 @@
                   },
                   {
                       "path":  "VERSION.txt",
-                      "sha256":  "E1083C9805CD714F70B67B7B24068B50C7EC8D48EA1404B1877EC1028000C403"
+                      "sha256":  "20951D0A1E1869ABB12A5C4BE4FC9A8E8CB3A028419FA53493DF72278A03F8A5"
                   },
                   {
                       "path":  "waves.js",
-                      "sha256":  "D202F7FC387878A6AB396AE8F125822A68240CB07005C2A8C915D1D5670BEBC3"
+                      "sha256":  "07D7FC251328763F1CEF827DF0D362F8E0024516097E3E9A7CCD5BE3116F860B"
                   }
               ],
-    "signature":  "eCM4+Yt8DOy6XLQ4RU53pQ4dZUNrXuMdnXEclWVgiQPbONTTdtsqzstFgF7KprU7/9M0qL0IFT2NnLQLdrkBMR1EciGzRKOEcX3sRp5eCSmdpvrOCivhhj+vkOXoBDCZEQtNI6yEwVL9eliHT5hLSzBF9CRzc5U0TOqdWRfe2HN/9ShTWc9TIt3gluLtqygHP1eyN/D3Dn5r2DkZLA49o7N0yCeMma7B/ckWv8KqphjG3GtRtVFFjw5Mk//QKtXtZj8L8kKlh573oItp2TjdOJOJwbwmqsmWhJOKmOrPQdhupoqtHxXQ2KqRJXWZw9Qil9qhpB6tCiIPn2UVRnyVBwTU4alFaa2YOIII2rHSVmqdUjouy8mUJWQKpdB9eBsfJfoETbffsF0cW5jqbStRSI3nS+qHGJQ+mEmqxMGI5GiHfkKdQvM92ic1f2h9oNmCLcs8FEu/bI92o7bpw6k0RhAa67mr8GXBm64Tf6FCnXEE6E0XE5GfzzhoL5+9c9kb"
+    "signature":  "C8WjcK0WmOeVQWVm3918FIufJvW4lsl0ICh/k3M0jnx0TKpX1lGMKxU2kBzeIvcCBtmhFpsAHU2a2gSjEMgb+BN/I4ahdMdpwnMREOqgGMCpggn3jVYFIszJeMvrkMnW6bkL4i6rU7oGvcnGT36jp0rflEezwzGasAwG5DK3CtMBJUPoHZtMg2UNVQBsiIuAPCyRQ+8HMwpFZ3GRUPYSkmv8mgTrNkK5f+ebCA6+DS5u7ijBYTUpyPzTPerM9F+ur+jO00WVqKe2V6Xcm9uyIDKgM4iO0JYDYgcZPrOMZf27lvjTLrgo4XQJU5VLZJAJGz7K7m5fGSfnvq2ahHF15c/+cnRTgWk0YeLGObr+B6Ip1pvOyT7+rb9Stu0WcLKKrAk4LlN032cQEuiibCEFxgoDgIBc/UlgxWZSZVCAUG4U57RMnc3tN3sa22VChD75mhmH/qafhmqTqGtdmVnjs8o8WK0C0Q/gFwo+HM/SSHX9n4CWw4XFyXa8WwbJUjmx"
 }

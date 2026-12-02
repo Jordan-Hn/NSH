@@ -94,7 +94,7 @@ function showHelperState() {
   chrome.action.setTitle({
     title:
       helperState === "missing"
-        ? "AutoPrint isn't set up on this PC yet. Double-click autoprint\\Setup.cmd once, then restart the browser."
+        ? "AutoPrint isn't set up on this PC yet. Double-click autoprint\\Setup.cmd once (no questions), then pick printers in Helper > Settings."
         : "The AutoPrint helper isn't running, so nothing will print. Click the button to try again, or double-click autoprint\\Restart AutoPrint.cmd.",
   });
 }
@@ -126,6 +126,9 @@ function connectHost() {
     hostPort = null;
     helperState = /not found|forbidden|native messaging host/i.test(err) ? "missing" : "stopped";
     showHelperState();
+    // Anything the Settings page is waiting on gets its answer now, not after the time-out (1/12/2026).
+    hostWaits.forEach((done) => done({ ok: false, missing: helperState === "missing", error: helperState === "missing" ? "AutoPrint isn't set up on this PC yet." : "AutoPrint isn't connected." }));
+    hostWaits.clear();
   });
 }
 
@@ -194,7 +197,7 @@ const hostWaits = new Map();
 function askHost(msg, timeout) {
   return new Promise((resolve) => {
     if (!hostPort) connectHost();
-    if (!hostPort) return resolve({ ok: false, error: "AutoPrint isn't set up on this PC (run Setup.cmd in the autoprint folder)." });
+    if (!hostPort) return resolve({ ok: false, missing: true, error: "AutoPrint isn't set up on this PC yet." });
     const id = Date.now() + "-" + Math.random();
     const timer = setTimeout(() => {
       hostWaits.delete(id);

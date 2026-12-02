@@ -29,6 +29,6 @@ Start-Sleep -Seconds 3
 if (Test-Path (Join-Path $here 'settings.ini')) {
     Write-Host "AutoPrint restarted with this PC's printers." -ForegroundColor Green
 } else {
-    Write-Host "AutoPrint restarted, but no printers are saved yet. Run Setup.cmd once." -ForegroundColor Yellow
+    Write-Host "AutoPrint restarted, but no printers are saved yet. Pick them in NetSuite Helper > Settings > Auto Print." -ForegroundColor Yellow
 }
 Get-Content (Join-Path $here 'AutoPrint.log') -Tail 1 -ErrorAction SilentlyContinue

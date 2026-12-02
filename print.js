@@ -65,7 +65,7 @@
       good.push(o);
       return true;
     };
-    // Tracker rows pasted without a line break between them ("...7CTNS SO427203 ..."):
+    // Tracker rows pasted without a line break between them ("...7CTNS SO100002 ..."):
     // split before every order number after the first, so each keeps its own courier and
     // state (25/11/2026). Plain lists with several numbers on a line are left alone.
     const splitJoined = (line) => {
@@ -162,6 +162,7 @@
         new window.nlobjSearchColumn("type"),
         new window.nlobjSearchColumn("transferlocation"),
         new window.nlobjSearchColumn("shipstate"),
+        new window.nlobjSearchColumn("entity"),
       ];
       (window.nlapiSearchRecord("transaction", null, base, cols) || []).forEach((r) => {
         const o = (r.getValue("tranid") || "").toUpperCase();
@@ -172,6 +173,7 @@
           form: r.getValue("customform") || "",
           printed: false,
           store: r.getText("transferlocation") || "",
+          customer: r.getText("entity") || "",
           state: r.getValue("shipstate") || "",
           wave: "",
         };
@@ -224,6 +226,9 @@
       } else {
         stamps[o] = { wave: rec.wave, code: stateCode(rec.state), from: "netsuite" };
       }
+      // For stamps that show the order number or the store / customer (2/12/2026).
+      stamps[o].order = o;
+      stamps[o].name = o.startsWith("TO") ? rec.store || "" : rec.customer || "";
     });
     return stamps;
   }
@@ -259,13 +264,10 @@
     return bytes;
   }
 
-  // stamps[i] = text for part i's first page ("" = none). It goes in the empty
-  // strip across the top right of the ticket, above "Picking Ticket" (checked
-  // on both the TO and SO ticket forms), so it never covers anything.
-  // Baseline (PDF units, from the bottom) of the last line of the "Ship To"
-  // address on a ticket page, read from the page's own text. The address is
-  // 4 to 6 lines, so this moves. null = not found (caller falls back).
-  function shipToBottom(doc, page) {
+  // Baselines (PDF units, from the bottom) of the "Ship To" heading (top) and of the last
+  // line of its address (bottom) on a ticket page, read from the page's own text. The
+  // address is 4 to 6 lines, so this moves. null = not found (callers fall back).
+  function shipToBox(doc, page) {
     const L = window.PDFLib;
     let streams = page.node.Contents();
     if (!streams) return null;
@@ -303,59 +305,121 @@
       }
       nums = []; strs = [];
     }
-    return last;
+    return { top: ship ? ship.y : null, bottom: last };
+  }
+
+  // ---------- Stamps (2/12/2026: a list of rules from Settings) ----------
+  // Each rule: { what, label, tile, size, when, text }.
+  //   what: wave (none = "NO WAVE", big, no label) | code (VIC, ST, FW, PU, MULTIDROP, 1/5) |
+  //         del (store delivery date) | order | name (store or customer) | today | text (rule.text)
+  //   tile: TL / TR = the empty strip across the top (left / right), B = beside the logo,
+  //         C = beside the Ship To address (stacks up to 3 lines), D = under the Ship To address
+  //         (the address is 4 to 6 lines, so its end is read from the page; if that fails, top left)
+  //   when: all | store (TO) | corporate (SO) | storeFirst (first ticket of a store's block) |
+  //         hasWave | noWave
+  // Higher in the list wins a shared tile on a ticket; nothing is ever drawn on top of another.
+  // The default list draws exactly what the fixed stamps did (code top right, DEL beside the
+  // logo on the first ticket of each store, wave under the address).
+  const DEFAULT_STAMPS = [
+    { what: "code", label: "", tile: "TR", size: "big", when: "all" },
+    { what: "del", label: "DEL:", tile: "B", size: "big", when: "storeFirst" },
+    { what: "wave", label: "WAVE:", tile: "D", size: "big", when: "all" },
+  ];
+  function stampRules() {
+    const list = setting("stamps", null);
+    if (Array.isArray(list)) return list.filter((r) => r && r.what && r.tile);
+    // Before the list: the three on/off switches (27/11/2026).
+    const on = { wave: setting("stampWave", true), code: setting("stampCode", true), del: setting("stampDel", true) };
+    return DEFAULT_STAMPS.filter((r) => on[r.what] !== false);
+  }
+  const STAMP_SIZE = { big: 22, medium: 16, small: 12 };
+  function stampApplies(r, s) {
+    const isTO = /^TO/i.test(s.order || "") || /^\d+\/\d+$/.test(s.code || "");
+    switch (r.when) {
+      case "store": return isTO;
+      case "corporate": return !isTO;
+      case "storeFirst": return isTO && (!/^\d+\/\d+$/.test(s.code || "") || /^1\//.test(s.code));
+      case "hasWave": return !!s.wave;
+      case "noWave": return !s.wave;
+      default: return true;
+    }
+  }
+  // { label, value } to draw, or null when the ticket has nothing for it.
+  function stampValue(r, s) {
+    const label = String(r.label || "").trim();
+    switch (r.what) {
+      case "wave": return s.wave ? { label, value: String(s.wave) } : { label: "", value: "NO WAVE" };
+      case "code": return s.code ? { label, value: String(s.code) } : null;
+      case "del": return s.del ? { label, value: String(s.del) } : null;
+      case "order": return s.order ? { label, value: String(s.order) } : null;
+      case "name": return s.name ? { label, value: String(s.name) } : null;
+      case "today": {
+        const d = new Date();
+        return { label, value: shortDate(d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0")) };
+      }
+      case "text": return String(r.text || "").trim() ? { label, value: String(r.text).trim() } : null;
+      default: return null;
+    }
+  }
+  // Draws ticket s's stamps on a page. draw(text, { x, y, size }) = page.drawText with the font.
+  // box = { top, bottom }: the Ship To heading's and the address's last baselines (null = unknown).
+  function drawStamps(s, rules, W, H, box, width, draw) {
+    const small = 10;
+    const addr = box && box.bottom !== null && box.bottom !== undefined ? box.bottom : null;
+    const used = {};
+    let cLines = 0;
+    for (const r of rules) {
+      if (!stampApplies(r, s)) continue;
+      const v = stampValue(r, s);
+      if (!v || !v.value) continue;
+      let tile = r.tile;
+      if (tile === "D" && addr === null) tile = "TL"; // address not found: top left, as before
+      if (tile === "C" ? cLines >= 3 : used[tile]) continue;
+      const lab = v.label ? v.label + " " : "";
+      const maxW = { TL: W / 2 - 50, TR: W / 2 - 50, B: 110, C: 92, D: 300 }[tile] || 200;
+      let size = STAMP_SIZE[r.size] || 22;
+      const wide = (sz) => (lab ? width(lab, small) : 0) + width(v.value, sz);
+      while (size > 8 && wide(size) > maxW) size -= 1; // long text shrinks to fit its spot,
+      if (wide(size) > maxW) {
+        // and is cut short ("...") once it's as small as it goes, so it never runs into anything.
+        let val = v.value;
+        while (val.length > 1 && (lab ? width(lab, small) : 0) + width(val + "...", size) > maxW) val = val.slice(0, -1);
+        v.value = val.trimEnd() + "...";
+      }
+      let x, y;
+      if (tile === "TL") { x = 40; y = H - 32; }
+      else if (tile === "TR") { x = W - 36 - wide(size); y = H - 32; }
+      else if (tile === "B") { x = 252; y = H - 106; }
+      else if (tile === "D") { x = 36; y = addr - 22; } // fits the 26 pt gap above the item table (6-line address)
+      else if (tile === "C") {
+        const top = box && box.top !== null && box.top !== undefined ? box.top - 14 : H - 160;
+        x = 252; y = top - cLines * 26;
+      } else continue;
+      if (tile === "C") cLines++;
+      else used[tile] = true;
+      if (lab) draw(lab, { x, y, size: small });
+      draw(v.value, { x: x + (lab ? width(lab, small) : 0), y, size });
+    }
   }
 
   async function mergePdfs(parts, stamps) {
     const out = await window.PDFLib.PDFDocument.create();
     const font = await out.embedFont(window.PDFLib.StandardFonts.HelveticaBold);
+    const rules = stampRules();
     for (let i = 0; i < parts.length; i++) {
       const doc = await window.PDFLib.PDFDocument.load(parts[i]);
       const pages = await out.copyPages(doc, doc.getPageIndices());
       pages.forEach((p) => out.addPage(p));
-      // Stamp = { wave, code }:
-      //   wave: just under the Ship To address (24/11/2026), small
-      //         "WAVE:" + large number. The address is 4 to 6 lines, so its
-      //         end is read from the page; if that fails, top left as before.
-      //   code: top right, above "Picking Ticket" (VIC, ST, PU, MULTIDROP, 1/3...)
-      // No wave yet: "NO WAVE" in its place, large (23/11/2026).
-      const s0 = stamps && stamps[i];
-      // Settings can turn each stamp off (27/11/2026).
-      const s = s0 && { wave: setting("stampWave", true) ? s0.wave : null, code: setting("stampCode", true) ? s0.code : "", del: setting("stampDel", true) ? s0.del : "", noWave: !setting("stampWave", true) };
+      const s = stamps && stamps[i];
       if (s && pages[0]) {
         const { width, height } = pages[0].getSize();
-        const big = 22;
-        const small = 10;
-        const y = height - 32;
-        let addr = null;
+        let box = null;
         try {
-          addr = shipToBottom(doc, doc.getPages()[0]);
+          box = shipToBox(doc, doc.getPages()[0]);
         } catch (err) {
-          addr = null;
+          box = null;
         }
-        const wx = addr === null ? 40 : 36;
-        const wy = addr === null ? y : addr - 22; // fits the 26 pt gap above the item table (6-line address)
-        if (s.noWave) {
-          // wave stamp turned off in Settings
-        } else if (s.wave) {
-          pages[0].drawText("WAVE: ", { x: wx, y: wy, size: small, font });
-          pages[0].drawText(s.wave, { x: wx + font.widthOfTextAtSize("WAVE: ", small), y: wy, size: big, font });
-        } else {
-          pages[0].drawText("NO WAVE", { x: wx, y: wy, size: big, font });
-        }
-        // Store tickets: the delivery date in the empty space between the company address and
-        // the "Picking Ticket" block (26/11/2026), same style as the wave ("DEL: 2/12").
-        // Only the first ticket of a store's block (1/6, not 2/6...) gets the date, as the SOP
-        // has it written once per store (26/11/2026).
-        if (s.del && (!/^\d+\/\d+$/.test(s.code || "") || /^1\//.test(s.code))) {
-          const dx = 252;
-          const dy = height - 106;
-          pages[0].drawText("DEL: ", { x: dx, y: dy, size: small, font });
-          pages[0].drawText(s.del, { x: dx + font.widthOfTextAtSize("DEL: ", small), y: dy, size: big, font });
-        }
-        if (s.code) {
-          pages[0].drawText(s.code, { x: width - 36 - font.widthOfTextAtSize(s.code, big), y, size: big, font });
-        }
+        drawStamps(s, rules, width, height, box, (t, sz) => font.widthOfTextAtSize(t, sz), (t, o) => pages[0].drawText(t, Object.assign({ font }, o)));
       }
     }
     // Plain (not object-stream) layout so the AutoPrint helper can read the page size.
@@ -470,7 +534,7 @@
               .map((o) => "<tr><td>" + esc(o) + "</td><td>" + esc(stamps[o].wave || "NO WAVE") + "</td><td>" + codeCell(o) + "</td>" + (hasTO ? "<td>" + delCell(o) + "</td>" : "") + "</tr>")
               .join("") +
             "</table>" +
-            '<label class="nsh-print-stamp"><input type="checkbox" id="nsh-print-stamp" checked> Stamp these on the tickets (wave under the address, code top right)</label>'
+            '<label class="nsh-print-stamp"><input type="checkbox" id="nsh-print-stamp" checked> Stamp the tickets</label>'
           : '<p class="nsh-wave-warn">None of these can be printed.</p>') +
         (parsed.dupes.length ? '<p class="nsh-wave-warn">Duplicates (printed once): ' + parsed.dupes.map(esc).join(", ") + "</p>" : "") +
         (missing.length ? '<p class="nsh-wave-warn">Not found in NetSuite: ' + missing.map(esc).join(", ") + "</p>" : "") +
@@ -490,7 +554,7 @@
           toPrint.forEach((o) => {
             const sel = box.querySelector('.nsh-print-code[data-order="' + o + '"]');
             const del = box.querySelector('.nsh-print-del[data-order="' + o + '"]');
-            texts[o] = { wave: stamps[o].wave, code: sel ? sel.value : stamps[o].code, del: del ? shortDate(del.value) : "" };
+            texts[o] = { wave: stamps[o].wave, code: sel ? sel.value : stamps[o].code, del: del ? shortDate(del.value) : "", order: o, name: stamps[o].name };
           });
           build(toPrint, info, text, texts);
         };
@@ -632,16 +696,16 @@
 
   // Test hook (only when a test sets it up before this script runs).
   if (window.__nshPrintTest) {
-    Object.assign(window.__nshPrintTest, { parseOrders, courierCode, buildStamps, stateCode, stampText });
+    Object.assign(window.__nshPrintTest, { parseOrders, courierCode, buildStamps, stateCode, stampText, drawStamps, stampRules, DEFAULT_STAMPS, mergePdfs, shipToBox });
     return;
   }
 
   // Ticket building for Bulk Waves (same tickets, stamps and order as Bulk Print).
-  // ticketsPdf(orders, onProgress, dels) -> { bytes, done: [orders], failed: [{order, error}] }
+  // ticketsPdf(orders, onProgress, dels, codes) -> { bytes, done: [orders], failed: [{order, error}] }
   // Fetching a ticket marks the order Picking Ticket Printed, like printing it by hand.
   if (ON_WAVE_PAGES) {
     window.__nshTickets = {
-      async ticketsPdf(orders, onProgress, dels) {
+      async ticketsPdf(orders, onProgress, dels, codes) {
         if (typeof window.PDFLib === "undefined") throw new Error("the PDF tool didn't load. Reload the extension and refresh this page");
         window.__nshBusy = true;
         try {
@@ -650,6 +714,8 @@
           const stamps = buildStamps(list, info, {});
           // dels = { TO: "2026-12-02" }: delivery dates picked on the Bulk Waves screen.
           list.forEach((o) => { if (dels && dels[o] && o.startsWith("TO")) stamps[o].del = shortDate(dels[o]); });
+          // codes = { SO: "ST" }: codes picked on the Bulk Waves screen; "-" = no code (2/12/2026).
+          list.forEach((o) => { if (codes && codes[o] && o.startsWith("SO")) stamps[o].code = codes[o] === "-" ? "" : codes[o]; });
           // The date goes on the first ticket of each store's block only; if that one was left
           // blank, the first date given for another ticket of the same store is used.
           const blockDel = {};
