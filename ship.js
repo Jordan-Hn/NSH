@@ -1079,7 +1079,10 @@
   }
 
   // Click Save on an item fulfilment edit page and check it really saved.
-  async function saveFulfilment(w, ifId, where, slot) {
+  // say (3/12/2026): progress messages while it waits for NetSuite to confirm, so the
+  // table doesn't keep showing "Saving..." after the save has gone through.
+  async function saveFulfilment(w, ifId, where, slot, say) {
+    const tell = typeof say === "function" ? say : () => {};
     const said = catchDialogs(w);
     const saveBtn = w.document.getElementById("btn_multibutton_submitter") || w.document.getElementById("submitter");
     if (!saveBtn) throw step(where, "no Save button on the item fulfilment");
@@ -1115,6 +1118,7 @@
       }
       return false;
     };
+    tell("Checking NetSuite has it as Shipped...");
     let shipped = await isShipped(10);
     let fw = getFrame(slot).contentWindow;
     const stillEditing = (win) => {
@@ -1125,6 +1129,7 @@
       }
     };
     if (!shipped && stillEditing(fw) && !pageMessages(fw).length && !said.length) {
+      tell("Not shipped yet, pressing Save again...");
       const again = nextLoad(120000, "the saved item fulfilment", slot);
       again.catch(() => {});
       (fw.document.getElementById("btn_multibutton_submitter") || fw.document.getElementById("submitter")).click();
@@ -1213,8 +1218,9 @@
         return "dry";
       }
       say("Saving...");
-      await saveFulfilment(w, ifId, "Shipping", slot);
+      await saveFulfilment(w, ifId, "Shipping", slot, say);
       justSaved = true;
+      if (p.row.courier !== "PICKUP") say("Shipped. Getting the connote...");
     }
     d.shipped = true;
     if (dry) {
@@ -1284,7 +1290,8 @@
         if (countPackages(w) !== want) throw step("Shipped, no consignment, not billed", "packages are " + countPackages(w) + ", expected " + want);
         await setDeliveryDate(w, p, "Shipped, no consignment");
         say("Saving again...");
-        await saveFulfilment(w, ifId, "Shipped, no consignment, not billed", slot);
+        await saveFulfilment(w, ifId, "Shipped, no consignment, not billed", slot, say);
+        say("Shipped. Getting the connote...");
         rf = carrierOf(ifId);
         if (!rf.custbodyrsc_freight_carrier_consid) {
           await sleep(4000);
@@ -1517,7 +1524,8 @@
       return info;
     }
     say("Saving " + iff.tranid + "...");
-    await saveFulfilment(w, iff.id, "Marking shipped", slot);
+    await saveFulfilment(w, iff.id, "Marking shipped", slot, say);
+    say(iff.tranid + " Shipped.");
     getFrame(slot).src = "about:blank";
     return "done";
   }
