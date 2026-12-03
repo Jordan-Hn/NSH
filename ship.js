@@ -280,12 +280,13 @@
   // Code for the back of the sleeve (SOP 2 part G / SOP 6).
   function sleeveCode(row) {
     // Store orders get the same code as sales orders (30/11/2026).
-    const last3 = row.so.slice(-3);
+    // Last 4 digits of the order number (was 3, changed 4/12/2026).
+    const last4 = row.so.slice(-4);
     let code = "";
-    if (row.courier === "CHILL") code = last3 + " " + (row.state === "ACT" ? "NSW" : row.state);
-    else if (row.courier === "STE" || row.courier === "STP") code = last3 + " ST";
-    else if (row.courier === "FW") code = last3 + " FW";
-    else if (row.courier === "PICKUP") code = last3 + " PU";
+    if (row.courier === "CHILL") code = last4 + " " + (row.state === "ACT" ? "NSW" : row.state);
+    else if (row.courier === "STE" || row.courier === "STP") code = last4 + " ST";
+    else if (row.courier === "FW") code = last4 + " FW";
+    else if (row.courier === "PICKUP") code = last4 + " PU";
     if (row.plt) code += " PLT";
     return code;
   }
@@ -1705,9 +1706,60 @@
       panel.querySelector(".nsh-fg-title").onclick = () => panel.classList.toggle("nsh-collapsed");
       const anchor = document.querySelector(".uir-page-title") || document.body.firstChild;
       anchor.parentNode.insertBefore(panel, anchor.nextSibling);
+      foldSearchForm(panel);
     }
     return panel;
   }
+
+  // The search page's own form (Submit, Export, the search fields) folds away under a grey
+  // "Transaction Search" bar after our panels, like Wave Criteria on Bulk Waves (4/12/2026).
+  // Folded by default; remembered in this browser. Same code in ship.js and bulkopen.js:
+  // whichever panel comes first makes the bar, the other panel goes in above it.
+  function foldSearchForm(panel) {
+    if (document.getElementById("nsh-sf-fold")) return;
+    const header = panel.parentNode;
+    const form = header && header.parentNode;
+    if (!form) return;
+    const parts = [];
+    for (let el = panel.nextElementSibling; el; el = el.nextElementSibling) {
+      if (!/^nsh-/.test(el.id)) parts.push(el);
+    }
+    for (let el = header.nextElementSibling; el; el = el.nextElementSibling) {
+      if (el.tagName === "INPUT" || el.tagName === "SCRIPT" || el.tagName === "STYLE") continue;
+      if (getComputedStyle(el).display === "none") continue;
+      parts.push(el);
+    }
+    const low = document.getElementById("tbl_secondarysubmitter");
+    if (low && !parts.some((p) => p.contains(low))) {
+      let top = low;
+      while (top.parentElement && !top.parentElement.contains(panel)) top = top.parentElement;
+      if (!top.contains(panel)) parts.push(top);
+    }
+    if (!parts.length) return;
+    const bar = document.createElement("div");
+    bar.id = "nsh-sf-fold";
+    bar.className = "nsh-wave-panel nsh-wc-fold";
+    bar.innerHTML = '<div class="nsh-fg-title" role="button"><span class="nsh-chevron"></span><span class="nsh-fg-text">Transaction Search</span></div>';
+    panel.after(bar);
+    const set = (folded) => {
+      bar.classList.toggle("nsh-collapsed", folded);
+      bar.querySelector(".nsh-fg-title").setAttribute("aria-expanded", String(!folded));
+      parts.forEach((p) => p.classList.toggle("nsh-wc-folded", folded));
+    };
+    let folded = true;
+    try {
+      folded = localStorage.getItem("nshSearchFormFolded") !== "0";
+    } catch (e) {}
+    set(folded);
+    bar.querySelector(".nsh-fg-title").onclick = () => {
+      folded = !folded;
+      set(folded);
+      try {
+        localStorage.setItem("nshSearchFormFolded", folded ? "1" : "0");
+      } catch (e) {}
+    };
+  }
+
   function fill(title, html) {
     const panel = getPanel();
     panel.querySelector(".nsh-fg-text").textContent = title;

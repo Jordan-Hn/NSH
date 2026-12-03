@@ -212,10 +212,60 @@
     const ship = document.getElementById("nsh-ship-panel");
     const anchor = ship || document.querySelector(".uir-page-title") || document.body.firstChild;
     anchor.parentNode.insertBefore(p, anchor.nextSibling);
+    foldSearchForm(p);
     p.querySelector("#nsh-open-go").onclick = () => openAll(p);
     const rowsBtn = p.querySelector("#nsh-open-rows");
     rowsBtn.onclick = () => copyRows(p, rowsBtn);
     return p;
+  }
+
+  // The search page's own form (Submit, Export, the search fields) folds away under a grey
+  // "Transaction Search" bar after our panels, like Wave Criteria on Bulk Waves (4/12/2026).
+  // Folded by default; remembered in this browser. Same code in ship.js and bulkopen.js:
+  // whichever panel comes first makes the bar, the other panel goes in above it.
+  function foldSearchForm(panel) {
+    if (document.getElementById("nsh-sf-fold")) return;
+    const header = panel.parentNode;
+    const form = header && header.parentNode;
+    if (!form) return;
+    const parts = [];
+    for (let el = panel.nextElementSibling; el; el = el.nextElementSibling) {
+      if (!/^nsh-/.test(el.id)) parts.push(el);
+    }
+    for (let el = header.nextElementSibling; el; el = el.nextElementSibling) {
+      if (el.tagName === "INPUT" || el.tagName === "SCRIPT" || el.tagName === "STYLE") continue;
+      if (getComputedStyle(el).display === "none") continue;
+      parts.push(el);
+    }
+    const low = document.getElementById("tbl_secondarysubmitter");
+    if (low && !parts.some((p) => p.contains(low))) {
+      let top = low;
+      while (top.parentElement && !top.parentElement.contains(panel)) top = top.parentElement;
+      if (!top.contains(panel)) parts.push(top);
+    }
+    if (!parts.length) return;
+    const bar = document.createElement("div");
+    bar.id = "nsh-sf-fold";
+    bar.className = "nsh-wave-panel nsh-wc-fold";
+    bar.innerHTML = '<div class="nsh-fg-title" role="button"><span class="nsh-chevron"></span><span class="nsh-fg-text">Transaction Search</span></div>';
+    panel.after(bar);
+    const set = (folded) => {
+      bar.classList.toggle("nsh-collapsed", folded);
+      bar.querySelector(".nsh-fg-title").setAttribute("aria-expanded", String(!folded));
+      parts.forEach((p) => p.classList.toggle("nsh-wc-folded", folded));
+    };
+    let folded = true;
+    try {
+      folded = localStorage.getItem("nshSearchFormFolded") !== "0";
+    } catch (e) {}
+    set(folded);
+    bar.querySelector(".nsh-fg-title").onclick = () => {
+      folded = !folded;
+      set(folded);
+      try {
+        localStorage.setItem("nshSearchFormFolded", folded ? "1" : "0");
+      } catch (e) {}
+    };
   }
 
   // The SOs and TOs in the box, in pasted order, each once. Store POs become their TO.
