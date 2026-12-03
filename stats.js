@@ -94,7 +94,11 @@
 
   // ---------- stock ----------
 
-  // { SO: { state: "ready" | "short" | "check", lines: [text] } }
+  // { SO: { state: "ready" | "uncommitted" | "short" | "check", lines: [text] } }
+  // "uncommitted" (4/12/2026): every line is covered by what's available, but some of it
+  // isn't committed to the order yet (it needs Commit Orders before it can be waved).
+  const STOCK_WORD = { short: "Short", check: "Check", uncommitted: "Not committed", ready: "Ready" };
+  const STOCK_COLOUR = { short: "#b00020", check: "#8a5a00", uncommitted: "#1f5fa8", ready: "#1b7f3b" };
   function stockFor(rows) {
     const orders = [...new Set(rows.map((r) => r.so).filter((o) => /^SO\d+$/.test(o)))];
     const lines = [];
@@ -147,6 +151,7 @@
       if (out[r.so]) return;
       const mine = lines.filter((l) => l.so === r.so);
       const res = { state: "ready", lines: [] };
+      const notCommitted = [];
       mine.forEach((l) => {
         if (l.need <= 0) return;
         if (l.kit || !l.loc) {
@@ -158,11 +163,16 @@
         const left = avail[key] || 0;
         if (left >= l.need) {
           avail[key] = left - l.need;
+          notCommitted.push({ name: l.name, code: l.code, rest: l.need + " not committed · " + left + " available" });
         } else {
           res.state = "short";
           res.lines.push({ name: l.name, code: l.code, rest: "need " + l.need + " · have " + left });
         }
       });
+      if (res.state === "ready" && notCommitted.length) {
+        res.state = "uncommitted";
+        res.lines = notCommitted;
+      }
       out[r.so] = res;
     });
     return out;
@@ -202,7 +212,7 @@
   // "Check:" keeps the colour; each item is dark text with its code/name in bold.
   function stockHtml(r) {
     return (
-      '<span class="nsh-ps-state">' + esc(r.stock === "short" ? "Short:" : "Check:") + "</span>" +
+      '<span class="nsh-ps-state">' + esc((STOCK_WORD[r.stock] || "Check") + ":") + "</span>" +
       r.stockDetail
         .split("\n")
         .map((l) => {
@@ -370,8 +380,8 @@
         const names = s.lines.map(itemLabel);
         const texts = s.lines.map(lineText);
         td.innerHTML =
-          '<span class="' + (s.state === "short" ? "nsh-stock-short" : "nsh-stock-check") + '" data-detail="' + esc(texts.join("\n")) + '">' +
-          (s.state === "short" ? "Short: " : "Check: ") + '<span class="nsh-stock-brief">' + esc(names[0]) + (names.length > 1 ? " +" + (names.length - 1) + " more" : "") + "</span></span>" +
+          '<span class="nsh-stock-' + s.state + '" data-detail="' + esc(texts.join("\n")) + '">' +
+          STOCK_WORD[s.state] + ": " + '<span class="nsh-stock-brief">' + esc(names[0]) + (names.length > 1 ? " +" + (names.length - 1) + " more" : "") + "</span></span>" +
           '<div class="nsh-stock-all">' + s.lines.map((l) => esc(itemLabel(l)) + ': <span class="nsh-ps-qty">' + esc(l.rest) + "</span>").join("<br>") + "</div>";
       }
     });
@@ -420,7 +430,7 @@
     }
     // Built from NetSuite's own list-table classes (same as the results below),
     // counts as NetSuite's dotted links ("more similar to the style of netsuite").
-    const stockCounts = { short: 0, check: 0, ready: 0 };
+    const stockCounts = { short: 0, check: 0, ready: 0, uncommitted: 0 };
     if (stock) Object.keys(stock).forEach((o) => stockCounts[stock[o].state]++);
     const on = picked;
     const count = (type, value, n, bad) =>
@@ -437,7 +447,7 @@
       ["overdue", "today", "tomorrow", "later", "samples", "nodate"].filter((b) => b !== "nodate" || counts[b]).map((b) => [LABELS[b], count("bucket", b, counts[b], b === "overdue")])
     );
     const stockCols = stock
-      ? [["Stock Short", count("stock", "short", stockCounts.short, true)], ["Stock Ready", count("stock", "ready", stockCounts.ready)]].concat(
+      ? [["Stock Short", count("stock", "short", stockCounts.short, true)], ["Not Committed", count("stock", "uncommitted", stockCounts.uncommitted)], ["Stock Ready", count("stock", "ready", stockCounts.ready)]].concat(
           stockCounts.check ? [["Stock to Check", count("stock", "check", stockCounts.check)]] : []
         )
       : [["Stock", '<span class="nsh-stat-zero">Checking...</span>']];
@@ -483,7 +493,7 @@
     const cap = (t) => String(t).charAt(0).toUpperCase() + String(t).slice(1);
     const parts = [];
     if (filter.bucket.length) parts.push("Ship date: " + filter.bucket.map((v) => LABELS[v]).join(", "));
-    if (filter.stock.length) parts.push("Stock: " + filter.stock.map(cap).join(", "));
+    if (filter.stock.length) parts.push("Stock: " + filter.stock.map((v) => STOCK_WORD[v] || cap(v)).join(", "));
     if (filter.dept.length) parts.push("Department: " + filter.dept.map((v) => v.split(" : ").pop()).join(", "));
     if (hasDates(filter)) parts.push(datesText(filter));
     if (searchWords(filter).length) parts.push('Search: "' + filter.q + '"');
@@ -493,7 +503,7 @@
     if (!filter) return "";
     const parts = [];
     if (filter.bucket.length) parts.push(filter.bucket.map((v) => LABELS[v].toLowerCase()).join(" or "));
-    if (filter.stock.length) parts.push("stock " + filter.stock.join(" or "));
+    if (filter.stock.length) parts.push("stock " + filter.stock.map((v) => (STOCK_WORD[v] || v).toLowerCase()).join(" or "));
     if (filter.dept.length) parts.push(filter.dept.map((v) => v.split(" : ").pop()).join(" or "));
     if (hasDates(filter)) parts.push(datesText(filter).replace(/^Ship date /, "").replace(/\/(\d{4})/g, ""));
     if (searchWords(filter).length) parts.push('"' + filter.q + '"');
@@ -533,7 +543,7 @@
     Object.keys(lastStock).forEach((o) => {
       const s = lastStock[o];
       if (!s) return;
-      out[o] = s.state === "ready" ? "Ready" : (s.state === "short" ? "Short: " : "Check: ") + s.lines.map(lineText).join("; ");
+      out[o] = s.state === "ready" ? "Ready" : STOCK_WORD[s.state] + ": " + s.lines.map(lineText).join("; ");
     });
     return out;
   }
@@ -689,7 +699,7 @@
     const rows = currentRows.filter((r) => r.tr.style.display !== "none");
     const counts = {};
     const depts = {};
-    const stockCounts = { short: 0, ready: 0, check: 0 };
+    const stockCounts = { short: 0, ready: 0, check: 0, uncommitted: 0 };
     rows.forEach((r) => {
       const b = bucket(r, t);
       counts[b] = (counts[b] || 0) + 1;
@@ -699,7 +709,7 @@
     });
     const when = [["Orders", String(rows.length)]]
       .concat(["overdue", "today", "tomorrow", "later", "samples", "nodate"].filter((b) => counts[b]).map((b) => [LABELS[b], String(counts[b])]))
-      .concat([["Stock Short", "short"], ["Stock Ready", "ready"], ["Stock to Check", "check"]].filter((x) => stockCounts[x[1]]).map((x) => [x[0], String(stockCounts[x[1]])]));
+      .concat([["Stock Short", "short"], ["Not Committed", "uncommitted"], ["Stock Ready", "ready"], ["Stock to Check", "check"]].filter((x) => stockCounts[x[1]]).map((x) => [x[0], String(stockCounts[x[1]])]));
     const dept = Object.keys(depts)
       .sort((a, b) => depts[b] - depts[a])
       .map((d) => [d.split(" : ").pop(), String(depts[d])]);
@@ -735,7 +745,7 @@
       group.rows.push({
         cells: cols.map((c) => (tr.cells[c.i] ? tr.cells[c.i].innerText.trim() : "")),
         overdue: tr.classList.contains("nsh-overdue-row") || group.bucket === "overdue",
-        stock: stockCell ? (stockCell.classList.contains("nsh-stock-short") ? "short" : stockCell.classList.contains("nsh-stock-check") ? "check" : "ready") : "",
+        stock: stockCell ? (["short", "check", "uncommitted"].find((s) => stockCell.classList.contains("nsh-stock-" + s)) || "ready") : "",
         stockDetail: stockCell ? stockCell.getAttribute("data-detail") || "" : "",
       });
     });
@@ -876,7 +886,7 @@
     // Stock cell lines: [{ parts: [[text, font, colour]...] }]
     const stockLines = (r, maxW, v) => {
       if (!r.stockDetail || r.stock === "ready") return [{ parts: [[String(v || ""), CELL_FONT, r.stock === "ready" ? "#1b7f3b" : "#333"]] }];
-      const lines = [{ parts: [[r.stock === "short" ? "Short:" : "Check:", f(12, 700), r.stock === "short" ? "#b00020" : "#8a5a00"]] }];
+      const lines = [{ parts: [[(STOCK_WORD[r.stock] || "Check") + ":", f(12, 700), STOCK_COLOUR[r.stock] || STOCK_COLOUR.check]] }];
       r.stockDetail.split("\n").forEach((l) => {
         const i = l.lastIndexOf(": ");
         const label = i > 0 ? l.slice(0, i) : l;
@@ -1238,7 +1248,8 @@
       pop.className = "nsh-stock-pop";
       pop.nshFor = span;
       pop.innerHTML =
-        '<div class="nsh-stock-pop-head">' + (span.classList.contains("nsh-stock-short") ? "Short" : "Check") + "</div>" +
+        '<div class="nsh-stock-pop-head" style="color:' + (STOCK_COLOUR[["short", "check", "uncommitted"].find((s) => span.classList.contains("nsh-stock-" + s))] || STOCK_COLOUR.check) + '">' +
+        (STOCK_WORD[["short", "check", "uncommitted"].find((s) => span.classList.contains("nsh-stock-" + s))] || "Check") + "</div>" +
         span.getAttribute("data-detail").split("\n").map((l) => "<div>" + esc(l) + "</div>").join("");
       td.classList.add("nsh-stock-pop-cell");
       td.appendChild(pop);
@@ -1651,7 +1662,7 @@
       const d = r.dept || "(none)";
       depts[d] = (depts[d] || 0) + 1;
     });
-    const sc = { short: 0, check: 0, ready: 0 };
+    const sc = { short: 0, check: 0, ready: 0, uncommitted: 0 };
     if (stock) rows.forEach((r) => stock[r.so] && sc[stock[r.so].state]++);
     const stat = (type, value, label, n, bad) =>
       n
@@ -1661,7 +1672,7 @@
     const group = (html) => (html ? '<span class="nsh-home-group">' + html + "</span>" : "");
     cell.innerHTML =
       group(["overdue", "today", "tomorrow", "later", "samples", "nodate"].map((b) => stat("bucket", b, LABELS[b], counts[b], b === "overdue")).join("")) +
-      group(stock ? stat("stock", "short", "Stock short", sc.short, true) + stat("stock", "ready", "Stock ready", sc.ready) + stat("stock", "check", "Stock to check", sc.check) : '<span class="nsh-home-stat"><span class="nsh-home-stat-label">Stock</span><span class="nsh-stat-zero">Checking...</span></span>') +
+      group(stock ? stat("stock", "short", "Stock short", sc.short, true) + stat("stock", "uncommitted", "Not committed", sc.uncommitted) + stat("stock", "ready", "Stock ready", sc.ready) + stat("stock", "check", "Stock to check", sc.check) : '<span class="nsh-home-stat"><span class="nsh-home-stat-label">Stock</span><span class="nsh-stat-zero">Checking...</span></span>') +
       group(Object.keys(depts).sort((a, b) => depts[b] - depts[a]).map((d) => stat("dept", d, d.split(" : ").pop(), depts[d])).join("")) +
       (filter ? '<a href="#" class="dottedlink nsh-home-all">Show all</a>' : "");
   }

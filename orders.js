@@ -331,7 +331,8 @@
     retail: { header: 6, band: null, text: 7, dates: { 0: 8, 8: 9, 9: 9, 10: 9 }, headerHeight: 15.75, rowHeight: 15 },
   };
   // STOCK column (2/12/2026, Tracker layout Excel only): green Ready, red Short, amber Check.
-  const STOCK_STYLE = { cws: { Ready: 10, Short: 11, Check: 12 }, retail: { Ready: 13, Short: 14, Check: 15 } };
+  // "Not committed" (4/12/2026): stock is there but not committed yet, light blue.
+  const STOCK_STYLE = { cws: { Ready: 10, Short: 11, Check: 12, "Not committed": 17 }, retail: { Ready: 13, Short: 14, Check: 15, "Not committed": 18 } };
   function sheetXml(header, rows, widths, look, dispatchCol, stockCol) {
     const L = LOOKS[look] || LOOKS.cws;
     const stockStyle = (v) => (STOCK_STYLE[look] || STOCK_STYLE.cws)[String(v).split(":")[0]] || L.text;
@@ -447,16 +448,17 @@
     '<font><b/><sz val="11"/><color rgb="FF000000"/><name val="Calibri"/><family val="2"/></font>' +
     '<font><b/><sz val="12"/><color rgb="FFFFFFFF"/><name val="Calibri"/><family val="2"/></font>' +
     "</fonts>" +
-    '<fills count="8"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>' +
+    '<fills count="9"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>' +
     '<fill><patternFill patternType="solid"><fgColor rgb="FF215C98"/><bgColor indexed="64"/></patternFill></fill>' +
     '<fill><patternFill patternType="solid"><fgColor rgb="FFADADAD"/><bgColor indexed="64"/></patternFill></fill>' +
     '<fill><patternFill patternType="solid"><fgColor rgb="FF2F5597"/><bgColor indexed="64"/></patternFill></fill>' +
     '<fill><patternFill patternType="solid"><fgColor rgb="FF92D050"/><bgColor indexed="64"/></patternFill></fill>' + // 5 stock ready (as DISPATCH YES)
     '<fill><patternFill patternType="solid"><fgColor rgb="FFFF0000"/><bgColor indexed="64"/></patternFill></fill>' + // 6 stock short (as DISPATCH NO)
-    '<fill><patternFill patternType="solid"><fgColor rgb="FFFFC000"/><bgColor indexed="64"/></patternFill></fill></fills>' + // 7 stock check
+    '<fill><patternFill patternType="solid"><fgColor rgb="FFFFC000"/><bgColor indexed="64"/></patternFill></fill>' + // 7 stock check
+    '<fill><patternFill patternType="solid"><fgColor rgb="FF9BC2E6"/><bgColor indexed="64"/></patternFill></fill></fills>' + // 8 stock not committed
     '<borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border>' + BORDER + "</borders>" +
     '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
-    '<cellXfs count="17"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>' +
+    '<cellXfs count="19"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/>' +
     xf(0, 2, 2, 1) + // 1 CWS header
     xf(0, 1, 3, 1) + // 2 CWS grey band
     xf(0, 1, 0, 1) + // 3 CWS cell
@@ -469,6 +471,7 @@
     stockXf(1, 5) + stockXf(1, 6) + stockXf(1, 7) + // 10-12 CWS STOCK: ready, short, check
     stockXf(3, 5) + stockXf(3, 6) + stockXf(3, 7) + // 13-15 Retail STOCK
     xf(168, 1, 0, 1) + // 16 CWS DISPATCH (the tracker's d/m/yy, 2/12/2026)
+    stockXf(1, 8) + stockXf(3, 8) + // 17-18 STOCK not committed: CWS, Retail
     "</cellXfs>" +
     '<cellStyles count="1"><cellStyle name="Normal" xfId="0" builtinId="0"/></cellStyles>' +
     '<dxfs count="2">' +
@@ -511,8 +514,12 @@
           (r) =>
             '<tr style="height:15.0pt">' +
             r.map((v, i) => {
-              const f = fmt[String(cols[i] || "").trim()];
-              return '<td style="' + base + (f ? "mso-number-format:'" + f + "';" : "") + '">' + xml(v == null ? "" : v) + "</td>";
+              const name = String(cols[i] || "").trim();
+              const f = fmt[name];
+              // DISPATCH (4/12/2026): YES green, NO red, as the tracker shows them. A formatted paste
+              // replaces the tracker's own red/green rule on those cells, so the colour comes with it.
+              const fill = name === "DISPATCH" ? (/^YES$/i.test(String(v).trim()) ? "background:#92D050;" : /^NO$/i.test(String(v).trim()) ? "background:#FF0000;" : "") : "";
+              return '<td style="' + base + fill + (f ? "mso-number-format:'" + f + "';" : "") + '">' + xml(v == null ? "" : v) + "</td>";
             }).join("") +
             "</tr>"
         )
@@ -520,9 +527,28 @@
       "</table>"
     );
   }
+  // A copy event with clipboardData puts the HTML on the clipboard exactly as written (checked
+  // 4/12/2026: a real click gave Excel a red NO cell). Needs the button click; false if not allowed.
+  function copyWithEvent(text, html) {
+    let done = false;
+    const on = (e) => {
+      e.clipboardData.setData("text/plain", text);
+      e.clipboardData.setData("text/html", '<html><head><meta charset="utf-8"></head><body>' + html + "</body></html>");
+      e.preventDefault();
+      done = true;
+    };
+    document.addEventListener("copy", on, true);
+    try {
+      document.execCommand("copy");
+    } catch (e) {}
+    document.removeEventListener("copy", on, true);
+    return done;
+  }
   async function copyText(text, btn, html) {
     try {
-      if (html && window.ClipboardItem && navigator.clipboard.write) {
+      if (html && copyWithEvent(text, html)) {
+        // copied with its formatting
+      } else if (html && window.ClipboardItem && navigator.clipboard.write) {
         await navigator.clipboard.write([
           new window.ClipboardItem({
             "text/plain": new Blob([text], { type: "text/plain" }),
@@ -614,7 +640,8 @@
     const run = (text, bold, colour) =>
       '<r><rPr><rFont val="Calibri"/><family val="2"/>' + (bold ? "<b/>" : "") + '<color rgb="' + colour + '"/><sz val="10"/></rPr><t xml:space="preserve">' + xml(text) + "</t></r>";
     const richStock = (ref, s, d) => {
-      const runs = [run(d.stock === "short" ? "Short: " : "Check: ", true, d.stock === "short" ? "FFB00020" : "FF8A5A00")];
+      const word = { short: ["Short: ", "FFB00020"], uncommitted: ["Not committed: ", "FF1F5FA8"] }[d.stock] || ["Check: ", "FF8A5A00"];
+      const runs = [run(word[0], true, word[1])];
       d.stockDetail.split("\n").forEach((l, k) => {
         const i = l.lastIndexOf(": ");
         if (k) runs.push(run("; ", false, "FF333333"));
@@ -718,6 +745,9 @@
     const retailClip = retail.map((r) => r.slice(0, retailCut));
     const clipHtml = () =>
       [cwsClip.length ? trackerHtml(cwsClip, cwsCols, "cws") : "", retailClip.length ? trackerHtml(retailClip, retailCols, "retail") : ""].filter(Boolean).join("<br>");
+    // What the copy buttons give Excel (4/12/2026): whole rows in the tracker's look, DISPATCH coloured.
+    const rowsHtml = () =>
+      [cws.length ? trackerHtml(cws, cwsCols, "cws") : "", retail.length ? trackerHtml(retail, retailCols, "retail") : ""].filter(Boolean).join("<br>");
     const csvCell = (v) => {
       const s = String(v == null ? "" : v);
       return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
@@ -731,7 +761,8 @@
       csv: () => [cws.length ? csvRows(CWS_COLS, cws) : "", retail.length ? csvRows(RETAIL_COLS, retail) : ""].filter(Boolean).join("\r\n\r\n"),
       // Whole rows as plain text again (3/12/2026: the formatted copy didn't come through, so
       // DISPATCH and the rest are copied as before). trackerHtml / clip() kept for a later try.
-      copy: (btn) => copyText([cws.length ? tabbed(cws) : "", retail.length ? tabbed(retail) : ""].filter(Boolean).join("\n\n"), btn),
+      copy: (btn) => copyText([cws.length ? tabbed(cws) : "", retail.length ? tabbed(retail) : ""].filter(Boolean).join("\n\n"), btn, rowsHtml()),
+      html: () => rowsHtml(),
       clip: () => ({ cws: cwsClip, retail: retailClip, cwsCols: cwsCols.slice(0, cwsCut), retailCols: retailCols.slice(0, retailCut), html: clipHtml() }),
       download: (name) => {
         const sheets = [];

@@ -151,8 +151,12 @@
   // The code the SOP has written on a corporate ticket (SOP 1, "Mark the picking ticket").
   function courierCode(row) {
     if (!row) return "";
-    // Multidrop orders get MULTIDROP whatever the courier (23/11/2026).
-    if (row.state === "MULTIDROP") return "MULTIDROP";
+    // Multidrop orders get MULTIDROP plus their courier (4/12/2026; was MULTIDROP alone):
+    // "MULTIDROP ST", "MULTIDROP CHILL", "MULTIDROP FW", "MULTIDROP PU".
+    if (row.state === "MULTIDROP") {
+      const short = { CHILL: "CHILL", STE: "ST", STP: "ST", FW: "FW", PICKUP: "PU" }[row.courier];
+      return short ? "MULTIDROP " + short : "MULTIDROP";
+    }
     if (!row.courier) return "";
     if (row.courier === "CHILL") return row.state === "ACT" ? "NSW" : row.state;
     if (row.courier === "STE" || row.courier === "STP") return "ST";

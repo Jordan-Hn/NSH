@@ -248,9 +248,13 @@
   const ROW_STATES = ["VIC", "NSW", "QLD", "WA", "SA", "TAS", "ACT", "NT"];
   const ROW_COURIERS = { CHILL: "CHILL", STE: "STE", STP: "STP", FW: "FW", FREEWAY: "FW", PICKUP: "PICKUP", "PICK UP": "PICKUP", PU: "PICKUP" };
   function rowCode(cells) {
-    if (cells.some((c) => /^MULTI[\s-]?DROP$/.test(c))) return "MULTIDROP";
     const state = cells.find((c) => ROW_STATES.includes(c)) || "";
     const courier = ROW_COURIERS[cells.find((c) => ROW_COURIERS[c])] || "";
+    // MULTIDROP keeps its courier (4/12/2026): "MULTIDROP ST", "MULTIDROP CHILL"...
+    if (cells.some((c) => /^MULTI[\s-]?DROP$/.test(c))) {
+      const short = { CHILL: "CHILL", STE: "ST", STP: "ST", FW: "FW", PICKUP: "PU" }[courier];
+      return short ? "MULTIDROP " + short : "MULTIDROP";
+    }
     if (courier === "CHILL") return state === "ACT" ? "NSW" : state;
     if (courier === "STE" || courier === "STP") return "ST";
     if (courier === "FW") return "FW";
@@ -554,6 +558,201 @@
   // Waves that already hold these orders, from NetSuite itself.
   // orderIds = { TO12345: "12345678", ... }  ->  { TO12345: ["501", "502"] }
   // Throws if NetSuite can't be asked, so callers never mistake "couldn't check" for "none".
+  // ---------- committing stock before waving (4/12/2026) ----------
+  // An order only shows on Wave Criteria once its stock is committed. The check list shows how
+  // many stock lines aren't committed yet, and a Commit tick commits them first, the same way
+  // as Transactions > Commit Orders: Order No. filter, tick the order's lines, Submit.
+  const COMMIT_PATH = "/app/accounting/transactions/orderreallocation.nl";
+
+  // { order: { lines, qty } } for orders with stock not committed yet (left out when it's all committed).
+  // Sales orders: every stock line. Transfer orders: their SHIPPING lines (where NetSuite keeps the commitment).
+  function commitNeeds(ids) {
+    const out = {};
+    const list = Object.keys(ids);
+    if (!list.length || typeof window.nlapiSearchRecord !== "function") return out;
+    const byId = {};
+    list.forEach((o) => (byId[ids[o]] = o));
+    const idList = list.map((o) => ids[o]);
+    for (let i = 0; i < idList.length; i += 200) {
+      const C = (n, j) => new window.nlobjSearchColumn(n, j);
+      (window.nlapiSearchRecord(
+        "transaction",
+        null,
+        [["internalid", "anyof", idList.slice(i, i + 200)], "AND", ["mainline", "is", "F"], "AND", ["item.type", "anyof", ["InvtPart", "Assembly"]], "AND", ["closed", "is", "F"]],
+        [C("tranid"), C("quantity"), C("quantitycommitted"), C("quantityshiprecv"), C("transactionlinetype")]
+      ) || []).forEach((r) => {
+        const o = byId[r.getId()];
+        if (!o) return;
+        if (o.startsWith("TO") && r.getValue("transactionlinetype") !== "SHIPPING") return;
+        const need = Math.abs(Number(r.getValue("quantity")) || 0) - (Number(r.getValue("quantitycommitted")) || 0) - (Number(r.getValue("quantityshiprecv")) || 0);
+        if (need <= 0) return;
+        const n = out[o] || (out[o] = { lines: 0, qty: 0 });
+        n.lines++;
+        n.qty += need;
+      });
+    }
+    return out;
+  }
+
+  // Next load of a frame (resolves false on time-out).
+  function frameLoaded(fr, ms) {
+    return new Promise((res) => {
+      const t = setTimeout(() => res(false), ms);
+      fr.addEventListener("load", () => {
+        clearTimeout(t);
+        res(true);
+      }, { once: true });
+    });
+  }
+
+  // Commits one order's lines on Commit Orders in a hidden frame.
+  // -> { ok, note }. dry (nshWavesDryRun = "1") ticks the lines but doesn't Submit.
+  async function commitOrder(order, id, dry) {
+    const fr = document.createElement("iframe");
+    fr.className = "nsh-commit-frame";
+    fr.style.cssText = "position:fixed;left:0;top:0;width:1280px;height:900px;border:0;opacity:0;pointer-events:none;z-index:-1";
+    const quiet = (w) => {
+      try {
+        w.__nshMsgs = w.__nshMsgs || [];
+        w.alert = (m) => w.__nshMsgs.push(String(m));
+        w.confirm = (m) => (w.__nshMsgs.push(String(m)), true);
+      } catch (e) {}
+    };
+    try {
+      let loaded = frameLoaded(fr, 40000);
+      fr.src = COMMIT_PATH;
+      document.body.appendChild(fr);
+      if (!(await loaded)) return { ok: false, note: "Commit Orders didn't load." };
+      let w = fr.contentWindow;
+      const ready = await waitFor(() => w.document.readyState === "complete" && typeof w.nlapiGetLineItemCount === "function" && w.document.getElementById("orderrefnum"), 20000);
+      if (!ready) return { ok: false, note: "Commit Orders didn't load." };
+      quiet(w);
+      // The Order No. filter redraws the list in place (checked 4/12/2026: no page load).
+      // Wait until every line listed is this order's (the unfiltered list can start with it).
+      const box = w.document.getElementById("orderrefnum");
+      box.value = order;
+      box.dispatchEvent(new w.Event("change", { bubbles: true }));
+      const onlyMine = () => {
+        const c = fr.contentWindow;
+        if (c.document.readyState !== "complete" || typeof c.nlapiGetLineItemCount !== "function") return false;
+        const k = c.nlapiGetLineItemCount("order");
+        if (!(k > 0)) return false;
+        for (let i = 1; i <= k; i++) if (String(c.nlapiGetLineItemValue("order", "orderrefnum", i)) !== String(id)) return false;
+        return true;
+      };
+      const filtered = await waitFor(onlyMine, 20000);
+      w = fr.contentWindow;
+      quiet(w);
+      if (!filtered) {
+        const k = w.nlapiGetLineItemCount("order");
+        return { ok: false, note: k > 0 ? "Commit Orders didn't filter to the order, so nothing was committed." : "Nothing to commit on Commit Orders." };
+      }
+      if (String(w.document.getElementById("orderrefnum").value).toUpperCase() !== order) return { ok: false, note: "Commit Orders didn't filter to the order." };
+      const n = w.nlapiGetLineItemCount("order");
+      // Never touch another order's lines.
+      for (let i = 1; i <= n; i++) {
+        if (String(w.nlapiGetLineItemValue("order", "orderrefnum", i)) !== String(id)) return { ok: false, note: "Commit Orders listed other orders too, so nothing was committed." };
+      }
+      const mark = w.document.getElementById("markall");
+      if (mark) mark.click();
+      for (let i = 1; i <= n; i++) {
+        if (w.nlapiGetLineItemValue("order", "ordercommit", i) !== "T") w.nlapiSetLineItemValue("order", "ordercommit", i, "T");
+      }
+      for (let i = 1; i <= n; i++) {
+        if (w.nlapiGetLineItemValue("order", "ordercommit", i) !== "T") return { ok: false, note: "Couldn't tick the lines on Commit Orders." };
+      }
+      if (dry) return { ok: true, dry: true, note: "Dry run: " + n + " line" + (n === 1 ? "" : "s") + " ticked on Commit Orders, not submitted." };
+      const submit = w.document.getElementById("submitter");
+      if (!submit) return { ok: false, note: "No Submit button on Commit Orders." };
+      loaded = frameLoaded(fr, 60000);
+      submit.click();
+      const done = await loaded;
+      let msgs = [];
+      try {
+        msgs = fr.contentWindow.__nshMsgs || w.__nshMsgs || [];
+      } catch (e) {}
+      if (!done) return { ok: false, note: "Commit Orders didn't answer after Submit." + (msgs.length ? " " + msgs.join(" ") : "") };
+      return { ok: true, note: "" };
+    } catch (e) {
+      return { ok: false, note: "Commit Orders: " + (e && (e.message || (e.getDetails && e.getDetails()))) };
+    } finally {
+      setTimeout(() => fr.remove(), 500);
+    }
+  }
+
+  // Commits each order in turn, then checks NetSuite again (the commit can take a moment).
+  // -> { order: note } for anything still not fully committed.
+  async function commitOrders(orders, ids, say) {
+    const dry = localStorage.getItem("nshWavesDryRun") === "1";
+    const notes = {};
+    for (let k = 0; k < orders.length; k++) {
+      const o = orders[k];
+      say("Committing stock: " + o + " (" + (k + 1) + " of " + orders.length + ")...");
+      const r = await commitOrder(o, ids[o], dry);
+      if (!r.ok || r.dry) notes[o] = r.note;
+    }
+    if (dry) return notes;
+    const want = {};
+    orders.filter((o) => !notes[o]).forEach((o) => (want[o] = ids[o]));
+    let left = {};
+    for (let t = 0; t < 10 && Object.keys(want).length; t++) {
+      say("Checking the stock is committed...");
+      left = commitNeeds(want);
+      if (!Object.keys(left).length) break;
+      await sleep(2000);
+    }
+    Object.keys(left).forEach((o) => (notes[o] = left[o].lines + " line" + (left[o].lines === 1 ? "" : "s") + " still not committed (not enough stock?)."));
+    return notes;
+  }
+
+  // Wave Criteria's own form (Search / New / Edit, Template, the filter groups) folds away
+  // under a grey bar like our panel (4/12/2026). Folded by default; remembered in this browser.
+  function foldCriteriaForm(panel) {
+    if (IN_FRAME || document.getElementById("nsh-wc-fold")) return;
+    const header = panel.parentNode;
+    const form = header && header.parentNode;
+    if (!form) return;
+    const parts = [];
+    let el = panel.nextElementSibling;
+    for (; el; el = el.nextElementSibling) parts.push(el);
+    let after = header.nextElementSibling;
+    for (; after; after = after.nextElementSibling) {
+      if (after.tagName === "INPUT" || after.tagName === "SCRIPT" || after.tagName === "STYLE") continue;
+      if (getComputedStyle(after).display === "none") continue;
+      parts.push(after);
+    }
+    // The bottom Search / New / Edit bar can sit outside those (checked 4/12/2026).
+    const low = document.getElementById("tbl_secondarysubmitter");
+    if (low && !parts.some((p) => p.contains(low))) {
+      let top = low;
+      while (top.parentElement && !top.parentElement.contains(panel)) top = top.parentElement;
+      if (!top.contains(panel)) parts.push(top);
+    }
+    if (!parts.length) return;
+    const bar = document.createElement("div");
+    bar.id = "nsh-wc-fold";
+    bar.className = "nsh-wave-panel nsh-wc-fold";
+    bar.innerHTML = '<div class="nsh-fg-title" role="button"><span class="nsh-chevron"></span><span class="nsh-fg-text">Wave Criteria</span></div>';
+    panel.after(bar);
+    const set = (folded) => {
+      bar.classList.toggle("nsh-collapsed", folded);
+      bar.querySelector(".nsh-fg-title").setAttribute("aria-expanded", String(!folded));
+      parts.forEach((p) => p.classList.toggle("nsh-wc-folded", folded));
+    };
+    let folded = true;
+    try {
+      folded = localStorage.getItem("nshWavesFormFolded") !== "0";
+    } catch (e) {}
+    set(folded);
+    bar.querySelector(".nsh-fg-title").onclick = () => {
+      folded = !folded;
+      set(folded);
+      try {
+        localStorage.setItem("nshWavesFormFolded", folded ? "1" : "0");
+      } catch (e) {}
+    };
+  }
+
   function findWaves(orderIds) {
     if (typeof window.nlapiSearchRecord !== "function") throw new Error("NetSuite search isn't available on this page.");
     const byId = {};
@@ -1088,6 +1287,9 @@
       };
       const anchor = document.querySelector(".uir-page-title") || document.body.firstChild;
       anchor.parentNode.insertBefore(panel, anchor.nextSibling);
+      try {
+        foldCriteriaForm(panel);
+      } catch (e) {}
     }
     return panel;
   }
@@ -1160,11 +1362,17 @@
       setTimeout(() => {
         let found = null;
         let already = null;
+        let needs = {};
         try {
           found = lookupOrders(parsed.good);
           already = found ? findWaves(found.ids) : null;
         } catch (err) {
           found = null;
+        }
+        try {
+          needs = found ? commitNeeds(found.ids) : {};
+        } catch (err) {
+          needs = {};
         }
         e.target.disabled = false;
         e.target.textContent = "Check List";
@@ -1200,6 +1408,10 @@
         const found_ = parsed.good.filter((o) => tn[o]);
         const waveTick = new Set(toWave);
         const printTick = {};
+        // Commit tick (4/12/2026): orders with stock not committed start ticked while they're
+        // being waved; unticked = waved as they are (stock that isn't committed isn't waved).
+        const commitTick = {};
+        const commitOn = (o) => !!needs[o] && (commitTick[o] !== undefined ? commitTick[o] : waveTick.has(o));
         const codePick = {};
         let dels = {};
         const codeJob = { codes: codePick, pasteCodes: parsed.codes || {}, state: found.state || {} };
@@ -1209,6 +1421,7 @@
           const bits = [];
           if (already[o]) bits.push("Already has wave " + already[o].join(", ") + (waveTick.has(o) ? ". Waving again." : ". Tick Wave to wave it again."));
           else if (!waveTick.has(o)) bits.push("Left out.");
+          if (needs[o]) bits.push(needs[o].lines + " stock line" + (needs[o].lines === 1 ? "" : "s") + " not committed" + (commitOn(o) ? ": committed first." : ": tick Commit to commit first."));
           if (mixedSet.has(o)) bits.push("Stock at two warehouses: waved at KBH Warehouse only.");
           else if (loc[o] && loc[o].id !== KBH_WAREHOUSE) bits.push("Waved at " + loc[o].name + ".");
           if (parsed.dupes.includes(o)) bits.push("Listed " + parsed.all.filter((x) => x === o).length + " times: one wave, copied to every row.");
@@ -1219,9 +1432,11 @@
           const waving = found_.filter((o) => waveTick.has(o));
           const printing = found_.filter(printOn);
           const hasSO = found_.some((o) => o.startsWith("SO"));
+          const needList = found_.filter((o) => needs[o]);
+          const committing = needList.filter(commitOn);
           box.innerHTML =
             (parsed.good.length
-              ? '<table class="nsh-wave-table"><tr>' + thAll("nsh-wc-wave-all", "Wave", waving.length, found_.length) + "<th>Order</th><th>Customer</th><th>Has wave</th>" + (hasSO ? "<th>Code</th>" : "") + thAll("nsh-wc-print-all", "Print", printing.length, found_.length) + "<th></th></tr>" +
+              ? '<table class="nsh-wave-table"><tr>' + thAll("nsh-wc-wave-all", "Wave", waving.length, found_.length) + "<th>Order</th><th>Customer</th><th>Has wave</th>" + (needList.length ? thAll("nsh-wc-commit-all", "Commit", committing.length, needList.length) : "") + (hasSO ? "<th>Code</th>" : "") + thAll("nsh-wc-print-all", "Print", printing.length, found_.length) + "<th></th></tr>" +
                 parsed.good
                   .map((o) => {
                     const ok = !!tn[o];
@@ -1232,6 +1447,7 @@
                       "<td>" + esc(o) + (poOf[o] ? ' <span class="nsh-wave-hint">(PO ' + esc(poOf[o]) + ")</span>" : "") + "</td>" +
                       "<td>" + esc((found.names || {})[o] || "") + "</td>" +
                       "<td>" + esc(already[o] ? already[o].join(", ") : "") + "</td>" +
+                      (needList.length ? "<td>" + (ok && needs[o] ? box_("nsh-wc-commit", commitOn(o)) : "") + "</td>" : "") +
                       (hasSO ? "<td>" + (ok && o.startsWith("SO") ? codeSelect(o, pickedCode(codeJob, o)) : "") + "</td>" : "") +
                       "<td>" + box_("nsh-wc-print", printOn(o)) + "</td>" +
                       "<td>" + esc(noteOf(o)) + "</td></tr>"
@@ -1245,8 +1461,9 @@
             (found_.length
               ? delBoxes(printing, dels, found.store) +
                 '<label class="nsh-print-stamp"><input type="checkbox" id="nsh-wave-autoprint"' + (localStorage.getItem("nshWavesAutoPrint") === "1" ? " checked" : "") + "> Send the ticked picking tickets to AutoPrint when the waves are done</label>" +
-                '<div class="nsh-wave-actions"><button type="button" class="nsh-primary" id="nsh-wave-go"' + (waving.length ? "" : " disabled") + ">Create " +
-                waving.length + " Wave" + (waving.length === 1 ? "" : "s") + "</button></div>"
+                '<div class="nsh-wave-actions"><button type="button" class="nsh-primary" id="nsh-wave-go"' + (waving.length ? "" : " disabled") + ">" + (committing.filter((o) => waveTick.has(o)).length ? "Commit and " : "") + "Create " +
+                waving.length + " Wave" + (waving.length === 1 ? "" : "s") + "</button></div>" +
+                '<p id="nsh-wave-commit-status" class="nsh-wave-hint"></p>' 
               : '<p class="nsh-wave-warn">None of these can be waved.</p>');
           const readDels = wireDelBoxes(box, (d) => (dels = d));
           wireCodeBoxes(box, (c) => {
@@ -1268,6 +1485,17 @@
               dels = readDels();
               if (cb.checked) waveTick.add(cb.dataset.order);
               else waveTick.delete(cb.dataset.order);
+              draw();
+            }));
+          wireAll(box, "nsh-wc-commit-all", (on) => {
+            dels = readDels();
+            needList.forEach((o) => (commitTick[o] = on));
+            draw();
+          });
+          box.querySelectorAll(".nsh-wc-commit").forEach((cb) =>
+            (cb.onchange = () => {
+              dels = readDels();
+              commitTick[cb.dataset.order] = cb.checked;
               draw();
             }));
           box.querySelectorAll(".nsh-wc-print").forEach((cb) =>
@@ -1294,6 +1522,22 @@
                 return renderPanel();
               }
               go.disabled = true;
+              // Commit first (4/12/2026), one order at a time, then wave as usual.
+              const toCommit = found_.filter((o) => waveTick.has(o) && commitOn(o));
+              if (toCommit.length) {
+                const status = box.querySelector("#nsh-wave-commit-status");
+                const say = (t) => status && (status.textContent = t);
+                window.onbeforeunload = () => "Stock is being committed.";
+                let notes = {};
+                try {
+                  notes = await commitOrders(toCommit, found.ids, say);
+                } finally {
+                  window.onbeforeunload = null;
+                }
+                say("");
+                const bad = Object.keys(notes);
+                if (bad.length) alert("Committing stock:\n\n" + bad.map((o) => o + ": " + notes[o]).join("\n") + "\n\nThe waves are created with whatever is committed.");
+              }
               // Already-waved orders that are ticked get waved again; the rest of them are skipped.
               const skip = {};
               Object.keys(already).forEach((o) => !waveTick.has(o) && (skip[o] = already[o]));
@@ -1556,6 +1800,7 @@
   }
   function codeSelect(order, v) {
     const list = (v === "" ? [["", "State from NetSuite"]] : []).concat(CODE_CHOICES);
+    if (v && !list.some((c) => c[0] === v)) list.splice(1, 0, [v, v]); // e.g. MULTIDROP ST from the paste
     return '<select class="nsh-code" data-order="' + esc(order) + '">' + list.map(([k, t]) => '<option value="' + k + '"' + (k === v ? " selected" : "") + ">" + t + "</option>").join("") + "</select>";
   }
   function wireCodeBoxes(root, onChange) {
@@ -1606,21 +1851,26 @@
   async function sendTickets(orders, status, btn, auto) {
     const t = await buildTickets(orders, status, btn);
     if (!t) {
-      if (auto) await updateJob((j) => j && (j.printState = ""));
+      if (auto) await updateJob((j) => j && (j.printState = "")).then(() => renderPanel(true));
       return;
     }
     if (status) status.textContent = "Sending " + t.done.length + " tickets to AutoPrint...";
     const res = await window.__nshTickets.sendToAutoPrint(t.bytes, "PickingTickets_Waves_" + t.done.length + ".pdf");
     if (res.ok) {
       if (status) status.textContent = t.done.length + " picking tickets sent to AutoPrint (page printer). If nothing prints, check the AutoPrint helper is running.";
-      if (auto) await updateJob((j) => j && (j.printState = "done"));
+      if (auto) {
+        await updateJob((j) => j && (j.printState = "done"));
+        renderPanel(true); // the button and message follow (the panel may have been redrawn meanwhile)
+      }
     } else {
       if (status) status.textContent = "Couldn't send to AutoPrint: " + res.error;
       alert("Bulk waves: couldn't send the tickets to AutoPrint.\n\n" + res.error + "\n\nUse Print Tickets instead.");
-      if (auto) await updateJob((j) => j && (j.printState = ""));
+      if (auto) await updateJob((j) => j && (j.printState = "")).then(() => renderPanel(true));
     }
   }
 
+  // The automatic ticket send is under way (given up on after 3 minutes, e.g. the tab closed).
+  const autoSending = (job) => job.printState === "printing" && Date.now() - (job.printAt || 0) < 180000;
   function renderResults(panel, job) {
     panelMode = "results";
     const waveOf = copyWaves(job);
@@ -1644,12 +1894,14 @@
       '<button type="button" id="nsh-wave-new">New Batch</button></div>' +
       (job.all.some((o) => canPrint(job, o))
         ? '<div class="nsh-wave-actions">' +
-          '<button type="button" id="nsh-wave-tickets-auto">Send Tickets to AutoPrint</button>' +
+          (autoSending(job)
+            ? '<button type="button" id="nsh-wave-tickets-auto" disabled>Sending to AutoPrint...</button>'
+            : '<button type="button" id="nsh-wave-tickets-auto">Send Tickets to AutoPrint</button>') +
           '<button type="button" id="nsh-wave-tickets-print">Print Tickets</button>' +
           '<button type="button" id="nsh-wave-tickets-open">Open Tickets PDF</button></div>' +
           '<div id="nsh-wave-dels">' + delBoxes(ticketOrders, job.del, job.store) + "</div>" +
           '<p class="nsh-wave-hint" id="nsh-wave-print-status">' +
-          (job.printState === "done" ? "Picking tickets were sent to AutoPrint." : "") +
+          (job.printState === "done" ? "Picking tickets were sent to AutoPrint." : autoSending(job) ? "Sending the picking tickets to AutoPrint..." : "") +
           "</p>"
         : "")
     );
@@ -1686,7 +1938,14 @@
       const b = panel.querySelector(id);
       if (b) b.onclick = () => (ticketOrders.length ? fn(b) : alert("Bulk waves: tick at least one ticket under Print."));
     };
-    ticketBtn("#nsh-wave-tickets-auto", (b) => sendTickets(ticketOrders, status, b));
+    // Tickets sent automatically already (4/12/2026: they printed twice when the button was
+    // pressed while the automatic send was still building): ask before sending them again.
+    ticketBtn("#nsh-wave-tickets-auto", (b) => {
+      const j = readJob() || job;
+      if (autoSending(j)) return;
+      if (j.printState === "done" && !confirm("These picking tickets were already sent to AutoPrint. Send them again?")) return;
+      sendTickets(ticketOrders, status, b);
+    });
     ticketBtn("#nsh-wave-tickets-print", async (b) => {
       const url = await ticketsUrl(ticketOrders, status, b);
       if (url) window.__nshTickets.printPdf(url);
@@ -1700,6 +1959,7 @@
       updateJob((j) => {
         if (!j || j.id !== job.id || j.printState) return false;
         j.printState = "printing";
+        j.printAt = Date.now();
         return true;
       }).then((mine) => {
         if (mine) sendTickets(ticketOrders, status, null, true);
