@@ -173,7 +173,7 @@
   function parseRows(text) {
     const rows = [];
     const seen = {};
-    // Two rows pasted without a line break between them ("...7CTNS SO427203 CASH SALE..."):
+    // Two rows pasted without a line break between them ("...7CTNS SO100002 CASH SALE..."):
     // split before every order number after the first, so each order keeps its own
     // cells (otherwise the first order could pick up the second one's packages, 25/11/2026).
     const splitJoined = (line) => {
@@ -559,7 +559,7 @@
       if (rec.invoices.length) return out("flag", "Already has an invoice (" + rec.invoices[0].tranid + "), do it by hand");
       // A wave still Released (never started) next to an item fulfilment: the order was
       // fulfilled outside the wave (e.g. its own Fulfill button), so the wave is a leftover
-      // and the fulfilment is what ships (SO424877 / SO427203, 25/11/2026).
+      // and the fulfilment is what ships (25/11/2026).
       const leftoverWave = rec.wave && /released/i.test(rec.waveStatus) && ifs.length;
       if (leftoverWave && !row.isTO) p.warn.push("Wave " + rec.wave + " was never picked (still Released); shipping item fulfilment " + ifs[0].tranid + ", which was made outside the wave");
       if (rec.wave && !/complete/i.test(rec.waveStatus) && !(leftoverWave && !row.isTO)) {
@@ -719,6 +719,10 @@
   }
 
   // Through content.js to background.js. msg: {name, dataUrl} or {name, url}.
+  // 3/12/2026: when the plugin reloads (an update) a NetSuite page that was already open can't
+  // reach it any more. Billing then fell back to a pop-up, which Chrome blocked, and the message
+  // blamed pop-ups. Now it's checked before a run and named plainly if it happens mid-run.
+  const LOST_PLUGIN = "the plugin was updated while this page was open, so the page can't reach it. Refresh the page, then Restore it and Retry Failed";
   function toExtension(type, msg, timeout) {
     return new Promise((resolve) => {
       const id = Date.now() + "-" + Math.random();
@@ -728,19 +732,25 @@
         resolve(res);
       };
       const onMsg = (e) => {
-        if (e.source === window && e.data && e.data.type === type + "-result" && e.data.id === id) done(e.data);
+        if (e.source === window && e.data && e.data.type === type + "-result" && e.data.id === id) {
+          const res = Object.assign({}, e.data);
+          if (!res.ok && /was reloaded|context invalidated|receiving end does not exist/i.test(String(res.error || ""))) Object.assign(res, { noAnswer: true, error: LOST_PLUGIN });
+          done(res);
+        }
       };
-      const timer = setTimeout(() => done({ ok: false, error: "The extension didn't answer. Reload it and refresh this page." }), timeout || 20000);
+      const timer = setTimeout(() => done({ ok: false, noAnswer: true, error: LOST_PLUGIN }), timeout || 20000);
       window.addEventListener("message", onMsg);
       window.postMessage(Object.assign({ type: type + "-send", id }, msg), location.origin);
     });
   }
   async function autoPrint(bytes, name) {
     const res = await toExtension("nsh-autoprint", { name, dataUrl: toDataUrl(bytes) });
+    if (res.noAnswer) throw new Error(LOST_PLUGIN);
     if (!res.ok) throw new Error("AutoPrint: " + res.error);
   }
   async function autoPrintUrl(url, name) {
     const res = await toExtension("nsh-autoprint-url", { name, url });
+    if (res.noAnswer) throw new Error(LOST_PLUGIN);
     if (!res.ok) throw new Error("AutoPrint: " + res.error);
   }
 
@@ -1562,6 +1572,7 @@
     const billKey = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
     const key = "nshBill:" + billKey;
     const open = await toExtension("nsh-tab-open", { url: billUrl + "#nshbill=" + billKey }, 15000);
+    if (open && open.noAnswer) throw step(notBilled, LOST_PLUGIN); // not the pop-up: it would only be blocked
     if (!open || !open.ok || !open.tabId) return null;
     const state = () => {
       try {
@@ -2002,6 +2013,12 @@
 
   async function start(plans, text, dry) {
     const work = plans.filter((p) => p.action === "ship");
+    // Is the plugin still reachable from this page? (Any answer will do, even "AutoPrint is off".)
+    const ping = await toExtension("nsh-autoprint-state", {}, 4000);
+    if (ping.noAnswer) {
+      alert("Ship orders: the plugin was updated while this page was open, so this page can't reach it. Nothing was shipped.\n\nRefresh the page, then paste the list and try again.");
+      return;
+    }
     if (!dry) {
       const manual = !autoPrintOn();
       const notReady = manual ? "" : await helperReady();

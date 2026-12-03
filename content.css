@@ -290,6 +290,7 @@ tr.nsh-group-row .nsh-group-count { font-weight: 400; color: #666; margin-left: 
   #nsh-print-sheet .nsh-print-head { display: flex; justify-content: space-between; align-items: baseline; border-bottom: 2px solid #607799; margin: 0 0 6pt; }
   #nsh-print-sheet h1 { font-size: 15pt; margin: 0 0 3pt; color: #333; }
   #nsh-print-sheet .nsh-print-head span { color: #666; }
+  #nsh-print-sheet .nsh-print-filter { color: #555; font-size: 9.5pt; margin: 0 0 6pt; }
   #nsh-print-sheet .nsh-print-summary { border-collapse: collapse; margin: 0 12pt 6pt 0; display: inline-table; }
   #nsh-print-sheet .nsh-print-summary th { background: #e5e5e5; color: #666; font-weight: 400; font-size: 7.5pt; text-transform: uppercase; padding: 3pt 8pt; text-align: center; }
   #nsh-print-sheet .nsh-print-summary td { padding: 3pt 8pt; text-align: center; font-weight: 600; color: #255599; }
@@ -333,9 +334,10 @@ table.nsh-view-large .nsh-stock-all { display: block; color: #303030; font-weigh
 
 /* Tiles: one card per order, values under their column names. */
 table.nsh-view-tiles, table.nsh-view-tiles > tbody { display: block !important; width: 100% !important; }
-table.nsh-view-tiles > tbody { display: grid !important; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 10px; padding: 8px 0 12px; }
+/* Tiles keep 16 px from the page edges (3/12/2026); the section bars still run full width. */
+table.nsh-view-tiles > tbody { display: grid !important; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 10px; padding: 8px 16px 12px; box-sizing: border-box; }
 table.nsh-view-tiles tr.uir-list-headerrow { display: none !important; }
-table.nsh-view-tiles tr.nsh-group-row { display: block; grid-column: 1 / -1; margin-top: 4px; }
+table.nsh-view-tiles tr.nsh-group-row { display: block; grid-column: 1 / -1; margin: 4px -16px 0; }
 table.nsh-view-tiles tr.nsh-group-row > td { display: block; }
 table.nsh-view-tiles tr.uir-list-row-tr {
   display: grid; grid-template-columns: 1fr 1fr auto; align-content: start;

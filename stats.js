@@ -413,7 +413,7 @@
     const body = panel.querySelector(".uir-filters-body");
     body.innerHTML =
       '<div class="nsh-stats-tables">' + table(when.concat(stockCols)) + table(deptCols) + "</div>" +
-      (filter ? '<p class="nsh-stats-showing">Showing ' + esc(filterLabel()) + ' only. <a href="#" class="dottedlink" id="nsh-stat-all">Show all</a></p>' : "");
+      (filter ? '<p class="nsh-stats-showing">Showing only ' + esc(filterText()) + '. <a href="#" class="dottedlink" id="nsh-stat-all">Show all</a></p>' : "");
     currentRows = rows;
     body.querySelectorAll(".nsh-stat[data-type]").forEach((b) => {
       b.onclick = (e) => {
@@ -433,6 +433,17 @@
       };
   }
 
+  // The filter in words for headings (3/12/2026: "overdue or ship today or tomorrow, stock
+  // short" was hard to read): "Ship date: Overdue, Ship today, Tomorrow · Stock: Short".
+  function filterText() {
+    if (!filter) return "";
+    const cap = (t) => String(t).charAt(0).toUpperCase() + String(t).slice(1);
+    const parts = [];
+    if (filter.bucket.length) parts.push("Ship date: " + filter.bucket.map((v) => LABELS[v]).join(", "));
+    if (filter.stock.length) parts.push("Stock: " + filter.stock.map(cap).join(", "));
+    if (filter.dept.length) parts.push("Department: " + filter.dept.map((v) => v.split(" : ").pop()).join(", "));
+    return parts.join("  \u00b7  ");
+  }
   function filterLabel() {
     if (!filter) return "";
     const parts = [];
@@ -563,6 +574,8 @@
     const choices = isPrint || isPdf
       ? [
           ["pdf", "This page as a PDF, " + what],
+          ["image", "This page as an image (PNG), " + what],
+          ["image-copy", "Copy this page as an image, " + what],
           ["standard", isPdf ? "NetSuite standard PDF export" : "NetSuite standard print"],
         ]
       : isCsv
@@ -590,6 +603,8 @@
           });
         } else if (choice === "pdf") {
           printPage();
+        } else if (choice === "image" || choice === "image-copy") {
+          pageImage(choice === "image-copy");
         } else if (choice === "page") {
           pageExcel();
         } else if (choice === "page-csv") {
@@ -620,12 +635,37 @@
   // What's showing, section by section, read from the page itself.
   // Read in the plain table layout whatever the View is (tiles hide the header and
   // move cells), so the PDF/Excel/CSV come out the same; put back straight after.
+  // With a filter on, the exports' Summary counts only the orders showing, and leaves out what
+  // none of them are (3/12/2026: the PDF/image showed every count from the whole list).
+  function filteredSummary() {
+    const t = today();
+    const rows = currentRows.filter((r) => r.tr.style.display !== "none");
+    const counts = {};
+    const depts = {};
+    const stockCounts = { short: 0, ready: 0, check: 0 };
+    rows.forEach((r) => {
+      const b = bucket(r, t);
+      counts[b] = (counts[b] || 0) + 1;
+      depts[r.dept || "(none)"] = (depts[r.dept || "(none)"] || 0) + 1;
+      const st = lastStock && lastStock[r.so];
+      if (st) stockCounts[st.state]++;
+    });
+    const when = [["Orders", String(rows.length)]]
+      .concat(["overdue", "today", "tomorrow", "later", "samples", "nodate"].filter((b) => counts[b]).map((b) => [LABELS[b], String(counts[b])]))
+      .concat([["Stock Short", "short"], ["Stock Ready", "ready"], ["Stock to Check", "check"]].filter((x) => stockCounts[x[1]]).map((x) => [x[0], String(stockCounts[x[1]])]));
+    const dept = Object.keys(depts)
+      .sort((a, b) => depts[b] - depts[a])
+      .map((d) => [d.split(" : ").pop(), String(depts[d])]);
+    return [when, dept];
+  }
   function pageSnapshot() {
     const table = document.getElementById("div__body");
     const view = [...table.classList].filter((c) => /^nsh-view-/.test(c));
     table.classList.remove(...view);
     try {
-      return readSnapshot(table);
+      const snap = readSnapshot(table);
+      if (filter) snap.summary = filteredSummary();
+      return snap;
     } finally {
       table.classList.add(...view);
     }
@@ -727,7 +767,8 @@
         .join("");
     };
     sheet.innerHTML =
-      '<div class="nsh-print-head"><h1>' + esc(pageTitle()) + "</h1><span>" + esc(todayText()) + "</span></div>" + summaryHtml +
+      '<div class="nsh-print-head"><h1>Pending Orders</h1><span>' + esc(todayText()) + "</span></div>" +
+      (filter ? '<p class="nsh-print-filter">Showing only ' + esc(filterText()) + "</p>" : "") + summaryHtml +
       (layoutNow() === "tiles"
         ? cards()
         : '<table class="nsh-print-list"><thead><tr>' + snap.cols.map((c) => "<th>" + esc(c.name) + "</th>").join("") + "</tr></thead><tbody>" + body + "</tbody></table>");
@@ -755,6 +796,311 @@
     setTimeout(() => window.print(), 50);
   }
 
+  // ---------- this page as an image (3/12/2026) ----------
+  // Same content and colours as the PDF (title, summary, sections, stripes, overdue rows,
+  // every stock line), drawn on a canvas from pageSnapshot(), so it's what's showing (all or
+  // the current filter). Saved as a PNG, or copied for pasting into Teams or an email.
+  // Always the table layout, whatever the View, so it reads like the PDF's list.
+  function drawPageImage(snap, cards) {
+    const FONT = '"Open Sans", Helvetica, Arial, sans-serif';
+    const f = (size, weight) => (weight || 400) + " " + size + "px " + FONT;
+    const PAD = 20, CELL = 7, LINE = 16;
+    const probe = document.createElement("canvas").getContext("2d");
+    const width = (txt, font) => ((probe.font = font), probe.measureText(String(txt)).width);
+    const wrap = (txt, font, maxW) => {
+      const out = [];
+      String(txt == null ? "" : txt).split("\n").forEach((para) => {
+        let line = "";
+        para.split(/(\s+)/).forEach((w) => {
+          if (!w) return;
+          const next = line + w;
+          if (line && width(next.trimEnd(), font) > maxW) {
+            out.push(line.trimEnd());
+            line = w.trimStart();
+          } else line = next;
+        });
+        out.push(line.trimEnd());
+      });
+      return out.length ? out : [""];
+    };
+    const isStock = (c) => /STOCK/i.test(c.name);
+    const isMoney = (v) => /^-?[\d,]+\.\d{2}$/.test(String(v).trim());
+    const CELL_FONT = f(12), HEAD_FONT = f(10), BOLD = f(12, 700);
+    // Stock cell lines: [{ parts: [[text, font, colour]...] }]
+    const stockLines = (r, maxW, v) => {
+      if (!r.stockDetail || r.stock === "ready") return [{ parts: [[String(v || ""), CELL_FONT, r.stock === "ready" ? "#1b7f3b" : "#333"]] }];
+      const lines = [{ parts: [[r.stock === "short" ? "Short:" : "Check:", f(12, 700), r.stock === "short" ? "#b00020" : "#8a5a00"]] }];
+      r.stockDetail.split("\n").forEach((l) => {
+        const i = l.lastIndexOf(": ");
+        const label = i > 0 ? l.slice(0, i) : l;
+        const rest = i > 0 ? ": " + l.slice(i + 2) : "";
+        if (width(label, BOLD) + width(rest, CELL_FONT) <= maxW) lines.push({ parts: [[label, BOLD, "#222"], [rest, CELL_FONT, "#222"]] });
+        else {
+          wrap(label, BOLD, maxW).forEach((t) => lines.push({ parts: [[t, BOLD, "#222"]] }));
+          if (rest) lines.push({ parts: [["  " + rest.slice(2), CELL_FONT, "#222"]] });
+        }
+      });
+      return lines;
+    };
+    // Column widths: what the text needs, within limits (long ones wrap).
+    const cols = snap.cols.map((c) => {
+      const max = isStock(c) ? 330 : /MEMO/i.test(c.name) ? 240 : /NAME|CUSTOMER/i.test(c.name) ? 280 : 200;
+      let need = width(c.name.toUpperCase(), HEAD_FONT);
+      snap.groups.forEach((g) =>
+        g.rows.forEach((r) => {
+          const v = r.cells[snap.cols.indexOf(c)];
+          if (isStock(c) && r.stockDetail && r.stock !== "ready") r.stockDetail.split("\n").forEach((l) => (need = Math.max(need, width(l, BOLD))));
+          else need = Math.max(need, width(v, CELL_FONT));
+        })
+      );
+      return { name: c.name, w: Math.ceil(Math.min(max, Math.max(40, need))) + CELL * 2, stock: isStock(c) };
+    });
+    // Tiles view (3/12/2026): cards like the page's tiles, 4 across. Card grid:
+    // doc date / name / status dept amount / memo / stock, other columns full width.
+    const CARD_W = 330, CARD_GAP = 10, PER_ROW = 4, CP = 12;
+    const at = (n) => snap.cols.findIndex((c) => c.name.toUpperCase() === n);
+    const iDoc = at("DOCUMENT NUMBER"), iDate = at("SHIP DATE"), iName = at("NAME"), iStatus = at("STATUS"), iDept = at("DEPARTMENT"), iAmount = at("AMOUNT"), iMemo = at("MEMO");
+    const iStock = snap.cols.findIndex(isStock);
+    const known = [iDoc, iDate, iName, iStatus, iDept, iAmount, iMemo, iStock];
+    const LABEL_FONT = f(10), DOC_FONT = f(14, 700);
+    // A card's blocks: [{ kind, y, h, ... }] measured inside the card (x from the card's left).
+    const cardBlocks = (r) => {
+      const inner = CARD_W - CP * 2;
+      const blocks = [];
+      let y = CP;
+      const v = (i) => (i >= 0 ? String(r.cells[i] || "").trim() : "");
+      // doc | date
+      blocks.push({ kind: "pair", y, items: [[0, "DOCUMENT NUMBER", v(iDoc), DOC_FONT], [150, "SHIP DATE", v(iDate), CELL_FONT]] });
+      y += 36;
+      if (v(iName)) {
+        const lines = wrap(v(iName), CELL_FONT, inner);
+        blocks.push({ kind: "field", y, label: "NAME", lines });
+        y += 14 + lines.length * LINE + 6;
+      }
+      // Department wraps before it reaches the amount on the right.
+      const deptLines = wrap(v(iDept), CELL_FONT, Math.max(60, inner - 150 - width(v(iAmount), CELL_FONT) - 12));
+      blocks.push({ kind: "trio", y, status: v(iStatus), dept: deptLines, amount: v(iAmount) });
+      y += 14 + Math.max(1, deptLines.length) * LINE + 6;
+      if (v(iMemo)) {
+        const lines = wrap(v(iMemo), CELL_FONT, inner);
+        blocks.push({ kind: "field", y, label: "MEMO", lines });
+        y += 14 + lines.length * LINE + 6;
+      }
+      snap.cols.forEach((c, i) => {
+        if (known.includes(i) || /EDIT|VIEW/i.test(c.name) || !v(i)) return;
+        const lines = wrap(v(i), CELL_FONT, inner);
+        blocks.push({ kind: "field", y, label: c.name.toUpperCase(), lines });
+        y += 14 + lines.length * LINE + 6;
+      });
+      if (iStock >= 0) {
+        const st = stockLines(r, inner, r.cells[iStock]);
+        blocks.push({ kind: "stock", y, lines: st });
+        y += 14 + st.length * LINE + 6;
+      }
+      return { blocks, h: y + CP - 6 };
+    };
+    const tableW = cards ? PER_ROW * CARD_W + (PER_ROW - 1) * CARD_GAP : cols.reduce((a, c) => a + c.w, 0);
+    // Summary tables: [label, value] pairs side by side.
+    const sumW = (pairs) => pairs.reduce((a, p) => a + Math.max(width(p[0].toUpperCase(), HEAD_FONT), width(p[1], f(13, 600))) + 20, 0);
+    const W = Math.max(tableW, 700, ...snap.summary.map(sumW)) + PAD * 2;
+    // Measure rows first, then draw.
+    const layout = [];
+    const FILTER = filterText();
+    const FL = FILTER ? 24 : 0; // the "Showing only ..." line under the title
+    let y = PAD + 34 + FL; // title
+    y += snap.summary.filter((p) => p.length).length ? 48 : 0;
+    y += 6;
+    const headY = y;
+    if (!cards) y += 24;
+    snap.groups.forEach((g) => {
+      if (g.title) {
+        layout.push({ kind: "group", y, title: g.title });
+        y += 30;
+      }
+      if (cards) {
+        // Cards row by row; a row is as tall as its tallest card (like the page's grid).
+        y += 8;
+        for (let k = 0; k < g.rows.length; k += PER_ROW) {
+          const row = g.rows.slice(k, k + PER_ROW).map((r) => Object.assign({ r }, cardBlocks(r)));
+          const h = Math.max(...row.map((c) => c.h));
+          row.forEach((c, j) => layout.push({ kind: "card", x: PAD + j * (CARD_W + CARD_GAP), y, h, r: c.r, blocks: c.blocks }));
+          y += h + CARD_GAP;
+        }
+        return;
+      }
+      g.rows.forEach((r, i) => {
+        const cells = cols.map((c, k) => (c.stock ? { stock: stockLines(r, c.w - CELL * 2, r.cells[k]) } : { lines: wrap(r.cells[k], CELL_FONT, c.w - CELL * 2), money: isMoney(r.cells[k]) }));
+        const n = Math.max(...cells.map((c) => (c.stock ? c.stock.length : c.lines.length)));
+        const h = n * LINE + CELL * 2 - 2;
+        layout.push({ kind: "row", y, h, r, i, cells });
+        y += h;
+      });
+    });
+    const H = y + PAD;
+    // Big pictures are drawn at 1x (Chrome's canvas limit is about 32,000 px tall).
+    let S = 2;
+    if (H * S > 30000 || W * S > 30000) S = 1;
+    if (H > 30000) throw new Error("too many rows for one picture (" + layout.filter((l) => l.kind === "row").length + "). Filter the list first");
+    const cv = document.createElement("canvas");
+    cv.width = Math.ceil(W * S);
+    cv.height = Math.ceil(H * S);
+    const ctx = cv.getContext("2d");
+    ctx.scale(S, S);
+    ctx.textBaseline = "top";
+    const text = (t, x, yy, font, colour, align) => {
+      ctx.font = font;
+      ctx.fillStyle = colour;
+      ctx.textAlign = align || "left";
+      ctx.fillText(String(t), x, yy);
+    };
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, W, H);
+    // Title and date, with the line under them.
+    text("Pending Orders", PAD, PAD, f(20, 700), "#333");
+    text(todayText(), W - PAD, PAD + 6, f(13), "#666", "right");
+    ctx.fillStyle = "#607799";
+    ctx.fillRect(PAD, PAD + 30, W - PAD * 2, 2);
+    if (FILTER) text("Showing only " + FILTER, PAD, PAD + 38, f(13), "#555");
+    // Summary.
+    let sx = PAD;
+    const sy = PAD + 40 + FL;
+    snap.summary.forEach((pairs) => {
+      if (!pairs.length) return;
+      pairs.forEach((p) => {
+        const w = Math.max(width(p[0].toUpperCase(), HEAD_FONT), width(p[1], f(13, 600))) + 20;
+        ctx.fillStyle = "#e5e5e5";
+        ctx.fillRect(sx, sy, w, 18);
+        text(p[0].toUpperCase(), sx + w / 2, sy + 4, HEAD_FONT, "#666", "center");
+        text(p[1], sx + w / 2, sy + 22, f(13, 600), "#255599", "center");
+        sx += w;
+      });
+      sx += 16;
+    });
+    // Column headings (the table only).
+    let x = PAD;
+    if (!cards) {
+      ctx.fillStyle = "#e5e5e5";
+      ctx.fillRect(PAD, headY, tableW, 24);
+      cols.forEach((c) => {
+        text(c.name.toUpperCase(), x + CELL, headY + 7, HEAD_FONT, "#666");
+        x += c.w;
+      });
+    }
+    const roundRect = (x0, y0, w, h, rad) => {
+      ctx.beginPath();
+      ctx.moveTo(x0 + rad, y0);
+      ctx.arcTo(x0 + w, y0, x0 + w, y0 + h, rad);
+      ctx.arcTo(x0 + w, y0 + h, x0, y0 + h, rad);
+      ctx.arcTo(x0, y0 + h, x0, y0, rad);
+      ctx.arcTo(x0, y0, x0 + w, y0, rad);
+      ctx.closePath();
+    };
+    // Sections and rows (or cards).
+    layout.forEach((l) => {
+      if (l.kind === "card") {
+        roundRect(l.x + 0.5, l.y + 0.5, CARD_W - 1, l.h - 1, 4);
+        ctx.fillStyle = l.r.overdue ? OVERDUE_BG : "#fff";
+        ctx.fill();
+        ctx.strokeStyle = "#c9d1dc";
+        ctx.lineWidth = 1;
+        ctx.stroke();
+        const cx = l.x + CP;
+        l.blocks.forEach((b) => {
+          const yy = l.y + b.y;
+          if (b.kind === "pair")
+            b.items.forEach(([dx, label, val, font]) => {
+              text(label, cx + dx, yy, LABEL_FONT, "#6f6f6f");
+              text(val, cx + dx, yy + 14, font, "#333");
+            });
+          else if (b.kind === "field") {
+            text(b.label, cx, yy, LABEL_FONT, "#6f6f6f");
+            b.lines.forEach((t, j) => text(t, cx, yy + 14 + j * LINE, CELL_FONT, "#333"));
+          } else if (b.kind === "trio") {
+            text("STATUS", cx, yy, LABEL_FONT, "#6f6f6f");
+            text(b.status, cx, yy + 14, CELL_FONT, "#333");
+            text("DEPARTMENT", cx + 150, yy, LABEL_FONT, "#6f6f6f");
+            b.dept.forEach((t, j) => text(t, cx + 150, yy + 14 + j * LINE, CELL_FONT, "#333"));
+            text("AMOUNT", l.x + CARD_W - CP, yy, LABEL_FONT, "#6f6f6f", "right");
+            text(b.amount, l.x + CARD_W - CP, yy + 14, CELL_FONT, "#333", "right");
+          } else if (b.kind === "stock") {
+            text("STOCK", cx, yy, LABEL_FONT, "#6f6f6f");
+            b.lines.forEach((ln, j) => {
+              let px = cx;
+              ln.parts.forEach(([t, font, colour]) => {
+                text(t, px, yy + 14 + j * LINE, font, colour);
+                px += width(t, font);
+              });
+            });
+          }
+        });
+        return;
+      }
+      if (l.kind === "group") {
+        ctx.fillStyle = "#dfe4eb";
+        ctx.fillRect(PAD, l.y + 6, tableW, 24);
+        text(l.title, PAD + CELL, l.y + 11, f(13, 600), "#333");
+        return;
+      }
+      ctx.fillStyle = l.r.overdue ? OVERDUE_BG : l.i % 2 ? STRIPE_BG : "#fff";
+      ctx.fillRect(PAD, l.y, tableW, l.h);
+      ctx.fillStyle = "#e3e3e3";
+      ctx.fillRect(PAD, l.y + l.h - 1, tableW, 1);
+      let cx = PAD;
+      cols.forEach((c, k) => {
+        const cell = l.cells[k];
+        if (cell.stock) {
+          cell.stock.forEach((ln, j) => {
+            let px = cx + CELL;
+            ln.parts.forEach(([t, font, colour]) => {
+              text(t, px, l.y + CELL + j * LINE, font, colour);
+              px += width(t, font);
+            });
+          });
+        } else
+          cell.lines.forEach((t, j) => (cell.money ? text(t, cx + c.w - CELL, l.y + CELL + j * LINE, CELL_FONT, "#333", "right") : text(t, cx + CELL, l.y + CELL + j * LINE, CELL_FONT, "#333")));
+        cx += c.w;
+      });
+    });
+    return cv;
+  }
+  function pageImage(copy) {
+    const snap = pageSnapshot();
+    if (!snap.groups.some((g) => g.rows.length)) return alert("Image: no orders showing.");
+    let cv;
+    try {
+      cv = drawPageImage(snap, layoutNow() === "tiles");
+    } catch (err) {
+      return alert("Image: couldn't make the picture: " + err.message + ".");
+    }
+    const name = "Sales-Order-Status-" + todayText().replace(/\//g, "-") + ".png";
+    const blob = new Promise((ok, bad) => cv.toBlob((b) => (b ? ok(b) : bad(new Error("no image"))), "image/png"));
+    const save = () =>
+      blob.then((b) => {
+        const url = URL.createObjectURL(b);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = name;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 10000);
+      });
+    if (!copy) return save();
+    // Copy: handed to the clipboard straight away (the picture is still being made), so the
+    // click still counts; if the browser says no, it's saved as a file instead.
+    try {
+      navigator.clipboard
+        .write([new window.ClipboardItem({ "image/png": blob })])
+        .then(() => toast("Copied the page as an image"))
+        .catch(() => {
+          save();
+          toast("Couldn't copy it, so it was saved as a file");
+        });
+    } catch (e) {
+      save();
+    }
+  }
+
   // Excel laid out like the page (title, summary, sections, colours, stock).
   function pageExcel() {
     const api = window.__nshOrderExport;
@@ -762,8 +1108,8 @@
     const snap = pageSnapshot();
     if (!snap.groups.some((g) => g.rows.length)) return alert("Export: no orders showing.");
     const blob = api.pageWorkbook({
-      title: pageTitle(),
-      subtitle: "Exported " + todayText() + " from NetSuite",
+      title: "Pending Orders",
+      subtitle: (filter ? "Showing only " + filterText() + ".  " : "") + "Exported " + todayText() + " from NetSuite",
       summary: snap.summary,
       header: snap.cols.map((c) => c.name),
       widths: snap.cols.map((c) => Math.max(8, Math.min(60, Math.round(c.px / 7)))),

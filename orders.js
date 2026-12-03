@@ -125,9 +125,15 @@
         const o = String(r.getValue("tranid")).toUpperCase();
         if (!chunk.includes(o)) return;
         const po = (String(r.getValue("memo") || "").match(/Purchase Order\s*(\d+)/i) || [])[1] || "";
+        // 3/12/2026: only TOs going to a store ("Stores : ...") are Retail tracker rows. Others,
+        // e.g. David Jones ("Sales : David Jones - Bourke St (H)"), are kept in the CWS tracker,
+        // with the destination as the customer.
+        const isTO = r.getValue("type") === "TrnfrOrd";
+        const dest = String(r.getText("transferlocation") || "");
+        const toStore = isTO && /^Stores\s*:/i.test(dest);
         info[o] = {
-          order: o, id: r.getId(), isTO: r.getValue("type") === "TrnfrOrd",
-          customer: r.getText("entity") || "", customerId: r.getValue("entity") || "", store: String(r.getText("transferlocation") || "").replace(/^Stores\s*:\s*/i, ""),
+          order: o, id: r.getId(), isTO, toStore,
+          customer: isTO && !toStore ? dest : r.getText("entity") || "", customerId: r.getValue("entity") || "", store: String(r.getText("transferlocation") || "").replace(/^Stores\s*:\s*/i, ""),
           shipDate: r.getValue("shipdate") || "", state: stateCode(r.getValue("shipstate")), po, memo: r.getValue("memo") || "",
           status: r.getText("statusref") || "", ifs: [], wave: "", invoices: [], pickQty: 0,
         };
@@ -211,7 +217,7 @@
     return m;
   }
   function cwsRows(orders, info) {
-    return orders.filter((o) => info[o] && !info[o].isTO).map((o) => {
+    return orders.filter((o) => info[o] && !(info[o].isTO && info[o].toStore)).map((o) => {
       const d = info[o];
       return [d.pickDate, d.order, d.customer, d.state, d.courier, d.connote, d.packages, d.shipDate, d.shipped ? "YES" : "NO", d.pickQty || "", d.wave, "", memoText(d)];
     });
@@ -220,7 +226,7 @@
   // Store orders: consecutive TOs for the same store share one block, like the
   // tracker: the first row has the store's details, the rest just PO / TO / WAVE.
   function retailRows(orders, info) {
-    const tos = orders.filter((o) => info[o] && info[o].isTO);
+    const tos = orders.filter((o) => info[o] && info[o].isTO && info[o].toStore);
     const rows = [];
     for (let i = 0; i < tos.length; ) {
       const store = info[tos[i]].store;
@@ -483,9 +489,47 @@
 
   // ---------- panel ----------
 
-  async function copyText(text, btn) {
+  // Copied rows (3/12/2026): pre-formatted like the tracker, and they stop before
+  // DISPATCH. Plain text took the look of whatever row it went into (the tracker's empty rows
+  // aren't all set up alike), but a formatted paste wipes Excel's red/green DISPATCH rule from
+  // every cell it covers, and Excel pastes one solid block, so the copy ends just before it:
+  // CWS rows at SHIP DATE (the wave comes from Copy Wave Numbers), Retail rows at COLLECTION.
+  // Cell look as in the tracker files: CWS Aptos Narrow, Retail Calibri, 11 pt bold, centred,
+  // thin black borders, the tracker's date formats. Other places get the plain text.
+  const CLIP_DATES = {
+    cws: { "PICKING DATE": "[$-C09]dddd\\,\\ d\\ mmmm\\ yyyy\\;\\@", "SHIP DATE": "d\\/mm\\/yy\\;\\@" },
+    retail: { DATE: "d\\/mm\\/yyyy\\;\\@", DELIVERY: "d\\/m\\/yyyy\\;\\@", "SHIP DATE": "d\\/m\\/yyyy\\;\\@", COLLECTION: "d\\/m\\/yyyy\\;\\@" },
+  };
+  function trackerHtml(rows, cols, look) {
+    const font = look === "retail" ? "Calibri" : "Aptos Narrow";
+    const base = "font-family:'" + font + "',sans-serif;font-size:11.0pt;font-weight:700;color:black;text-align:center;vertical-align:middle;border:.5pt solid windowtext;white-space:nowrap;";
+    const fmt = CLIP_DATES[look] || {};
+    return (
+      '<table border="0" cellpadding="0" cellspacing="0" style="border-collapse:collapse">' +
+      rows
+        .map(
+          (r) =>
+            '<tr style="height:15.0pt">' +
+            r.map((v, i) => {
+              const f = fmt[String(cols[i] || "").trim()];
+              return '<td style="' + base + (f ? "mso-number-format:'" + f + "';" : "") + '">' + xml(v == null ? "" : v) + "</td>";
+            }).join("") +
+            "</tr>"
+        )
+        .join("") +
+      "</table>"
+    );
+  }
+  async function copyText(text, btn, html) {
     try {
-      await navigator.clipboard.writeText(text);
+      if (html && window.ClipboardItem && navigator.clipboard.write) {
+        await navigator.clipboard.write([
+          new window.ClipboardItem({
+            "text/plain": new Blob([text], { type: "text/plain" }),
+            "text/html": new Blob(['<html><head><meta charset="utf-8"></head><body>' + html + "</body></html>"], { type: "text/html" }),
+          }),
+        ]);
+      } else await navigator.clipboard.writeText(text);
     } catch (e) {
       const ta = document.createElement("textarea");
       ta.value = text;
@@ -665,6 +709,15 @@
     const cws = opts && opts.fromOrder ? cwsAll.map((r) => r.slice(1).map((v, i) => (i === 8 ? "" : v))) : cwsAll;
     const retail = opts && opts.fromOrder ? retailRows(orders, info).map((r) => r.slice(2)) : retailRows(orders, info);
     const tabbed = (rows) => rows.map((r) => r.join("\t")).join("\n");
+    // What the copy buttons put on the clipboard: up to the column before DISPATCH, pre-formatted (3/12/2026).
+    const cwsCols = opts && opts.fromOrder ? CWS_COLS.slice(1) : CWS_COLS;
+    const retailCols = opts && opts.fromOrder ? RETAIL_COLS.slice(2) : RETAIL_COLS;
+    const cwsCut = cwsCols.indexOf("DISPATCH");
+    const retailCut = retailCols.indexOf("DISPATCH");
+    const cwsClip = cws.map((r) => r.slice(0, cwsCut));
+    const retailClip = retail.map((r) => r.slice(0, retailCut));
+    const clipHtml = () =>
+      [cwsClip.length ? trackerHtml(cwsClip, cwsCols, "cws") : "", retailClip.length ? trackerHtml(retailClip, retailCols, "retail") : ""].filter(Boolean).join("<br>");
     const csvCell = (v) => {
       const s = String(v == null ? "" : v);
       return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
@@ -676,7 +729,8 @@
       missing: orders.filter((o) => !info[o]),
       // Tracker layout as CSV: the CWS rows, then (if any) the Retail rows after a blank line.
       csv: () => [cws.length ? csvRows(CWS_COLS, cws) : "", retail.length ? csvRows(RETAIL_COLS, retail) : ""].filter(Boolean).join("\r\n\r\n"),
-      copy: (btn) => copyText([cws.length ? tabbed(cws) : "", retail.length ? tabbed(retail) : ""].filter(Boolean).join("\n\n"), btn),
+      copy: (btn) => copyText([cwsClip.length ? tabbed(cwsClip) : "", retailClip.length ? tabbed(retailClip) : ""].filter(Boolean).join("\n\n"), btn, clipHtml()),
+      clip: () => ({ cws: cwsClip, retail: retailClip, cwsCols: cwsCols.slice(0, cwsCut), retailCols: retailCols.slice(0, retailCut), html: clipHtml() }),
       download: (name) => {
         const sheets = [];
         // opts.stock = { order: "Ready" | "Short: ..." | "Check: ..." } from the Pending Orders page:
@@ -750,7 +804,8 @@
     // the top of the page, else look it up from the id in the address.
     let tranid = String((window.nlapiGetFieldValue && window.nlapiGetFieldValue("tranid")) || "").toUpperCase();
     if (!tranid) tranid = ((document.querySelector(".uir-record-id") || {}).textContent || "").trim().toUpperCase();
-    if (!/^(SO|TO)\d+$/.test(tranid)) {
+    if (!/^(SO|TO)\d+$/.test(tranid) && !addCopyRowButton.looked && document.readyState === "complete") {
+      addCopyRowButton.looked = true; // once: the retries above shouldn't each use NetSuite lookups
       try {
         const id = new URLSearchParams(location.search).get("id");
         const type = /trnfrord/i.test(location.pathname) ? "transferorder" : "salesorder";
@@ -825,8 +880,19 @@
       }
     });    cell.after(mine);
   }
-  if (ON_RECORD && !window.__nshOrdersTest && !toolOff("copyRow")) setTimeout(addCopyRowButton, 600);
+  // Keeps trying until the page's buttons are there (3/12/2026: one try at 0.6 s missed slower
+  // pages, e.g. transfer orders, and the button never showed). Every 0.5 s for up to 15 s.
+  if (ON_RECORD && !window.__nshOrdersTest && !toolOff("copyRow")) {
+    let tries = 0;
+    const tryAdd = () => {
+      try {
+        addCopyRowButton();
+      } catch (e) {}
+      if (!document.getElementById("nsh-copy-row") && ++tries < 30) setTimeout(tryAdd, 500);
+    };
+    setTimeout(tryAdd, 600);
+  }
   if (window.__nshOrdersTest) {
-    Object.assign(window.__nshOrdersTest, { parseOrders, courierOf, pltCtn, cwsRows, retailRows, excelDate, stateCode, colName, sheetXml, crc32, excel, CWS_COLS, CWS_WIDTHS, RETAIL_COLS, RETAIL_WIDTHS, pageWorkbook });
+    Object.assign(window.__nshOrdersTest, { parseOrders, courierOf, pltCtn, cwsRows, retailRows, excelDate, stateCode, colName, sheetXml, crc32, excel, trackerHtml, CWS_COLS, CWS_WIDTHS, RETAIL_COLS, RETAIL_WIDTHS, pageWorkbook });
   }
 })();
