@@ -729,7 +729,9 @@
       missing: orders.filter((o) => !info[o]),
       // Tracker layout as CSV: the CWS rows, then (if any) the Retail rows after a blank line.
       csv: () => [cws.length ? csvRows(CWS_COLS, cws) : "", retail.length ? csvRows(RETAIL_COLS, retail) : ""].filter(Boolean).join("\r\n\r\n"),
-      copy: (btn) => copyText([cwsClip.length ? tabbed(cwsClip) : "", retailClip.length ? tabbed(retailClip) : ""].filter(Boolean).join("\n\n"), btn, clipHtml()),
+      // Whole rows as plain text again (3/12/2026: the formatted copy didn't come through, so
+      // DISPATCH and the rest are copied as before). trackerHtml / clip() kept for a later try.
+      copy: (btn) => copyText([cws.length ? tabbed(cws) : "", retail.length ? tabbed(retail) : ""].filter(Boolean).join("\n\n"), btn),
       clip: () => ({ cws: cwsClip, retail: retailClip, cwsCols: cwsCols.slice(0, cwsCut), retailCols: retailCols.slice(0, retailCut), html: clipHtml() }),
       download: (name) => {
         const sheets = [];

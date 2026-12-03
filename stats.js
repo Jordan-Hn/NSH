@@ -223,7 +223,14 @@
   const picked = (type, value) => !!(filter && filter[type] && filter[type].includes(value));
   // Ship date range (3/12/2026): filter.from / filter.to as yyyy-mm-dd, either may be empty.
   const hasDates = (f) => !!(f && (f.from || f.to));
-  const keepFilter = (f) => (f.bucket.length || f.stock.length || f.dept.length || hasDates(f) ? f : null);
+  // Search words (3/12/2026): filter.q, every word must be somewhere in the row.
+  const searchWords = (f) => String((f && f.q) || "").toLowerCase().split(/\s+/).filter(Boolean);
+  const keepFilter = (f) => (f.bucket.length || f.stock.length || f.dept.length || hasDates(f) || searchWords(f).length ? f : null);
+  function setSearch(q) {
+    const f = filter || { bucket: [], stock: [], dept: [] };
+    f.q = String(q || "").trim();
+    filter = keepFilter(f);
+  }
   function togglePick(type, value) {
     const f = filter || { bucket: [], stock: [], dept: [] };
     f[type] = picked(type, value) ? f[type].filter((v) => v !== value) : f[type].concat(value);
@@ -256,6 +263,12 @@
         if (filter.stock.length && !(stock && stock[r.so] && filter.stock.includes(stock[r.so].state))) show = false;
         if (filter.from && (r.day == null || r.day < isoDay(filter.from))) show = false;
         if (filter.to && (r.day == null || r.day > isoDay(filter.to))) show = false;
+        // Whole row, stock lines included (textContent also has the full stock list).
+        const words = searchWords(filter);
+        if (words.length) {
+          const hay = (r.tr.textContent || "").toLowerCase();
+          if (!words.every((w) => hay.includes(w))) show = false;
+        }
       }
       r.tr.style.display = show ? "" : "none";
       if (show) shown[bucket(r, t)] = (shown[bucket(r, t)] || 0) + 1;
@@ -449,6 +462,10 @@
       df.querySelector(".nsh-date-from").value = (filter && filter.from) || "";
       df.querySelector(".nsh-date-to").value = (filter && filter.to) || "";
     }
+    const sb = document.querySelector("#nsh-search-field input");
+    // No search in the filter (e.g. Show all) = an empty box; otherwise leave the box alone while typing.
+    if (sb && (!filter || !filter.q)) sb.value = "";
+    else if (sb && document.activeElement !== sb) sb.value = filter.q;
     const all = body.querySelector("#nsh-stat-all");
     if (all)
       all.onclick = (e) => {
@@ -469,6 +486,7 @@
     if (filter.stock.length) parts.push("Stock: " + filter.stock.map(cap).join(", "));
     if (filter.dept.length) parts.push("Department: " + filter.dept.map((v) => v.split(" : ").pop()).join(", "));
     if (hasDates(filter)) parts.push(datesText(filter));
+    if (searchWords(filter).length) parts.push('Search: "' + filter.q + '"');
     return parts.join("  \u00b7  ");
   }
   function filterLabel() {
@@ -478,6 +496,7 @@
     if (filter.stock.length) parts.push("stock " + filter.stock.join(" or "));
     if (filter.dept.length) parts.push(filter.dept.map((v) => v.split(" : ").pop()).join(" or "));
     if (hasDates(filter)) parts.push(datesText(filter).replace(/^Ship date /, "").replace(/\/(\d{4})/g, ""));
+    if (searchWords(filter).length) parts.push('"' + filter.q + '"');
     return parts.join(", ");
   }
 
@@ -1411,6 +1430,7 @@
     const lab = after.querySelector(".uir-label");
     if (lab) field.querySelector(".uir-label").className = lab.className;
     after.after(field);
+    addSearchField(field);
     const from = field.querySelector(".nsh-date-from");
     const to = field.querySelector(".nsh-date-to");
     const apply = () => {
@@ -1425,6 +1445,61 @@
     field.querySelector(".nsh-date-clear").onclick = (e) => {
       e.preventDefault();
       from.value = to.value = "";
+      apply();
+    };
+  }
+
+  // Search box in the Filters box (3/12/2026): narrows the list as you type; every word must
+  // be somewhere in the order's row (customer, number, memo, department, stock items...).
+  // Escape or Clear empties it.
+  function addSearchField(after) {
+    if (document.getElementById("nsh-search-field")) return;
+    const field = document.createElement("div");
+    field.id = "nsh-search-field";
+    field.className = "uir-field-wrapper";
+    field.style.cssText = "display:inline-block;vertical-align:top;margin-left:30px";
+    field.innerHTML =
+      '<span class="smalltextnolink uir-label" style="display:block">Search</span>' +
+      '<span class="uir-field" style="display:inline-flex;align-items:center;gap:6px;font-size:12px">' +
+      '<input type="search" aria-label="Search the list" placeholder="Customer, order, memo, item..." style="height:22px;width:220px;font-size:12px;border:1px solid #ccc;border-radius:2px;padding:0 6px;color:#333">' +
+      ' <a href="#" class="dottedlink nsh-search-clear">Clear</a></span>';
+    const lab = after.querySelector(".uir-label");
+    if (lab) field.querySelector(".uir-label").className = lab.className;
+    after.after(field);
+    const box = field.querySelector("input");
+    let timer = null;
+    const apply = () => {
+      setSearch(box.value);
+      if (currentRows && currentRows.length) {
+        applyFilter(currentRows, lastStock, today());
+        draw(currentRows, lastStock);
+      }
+    };
+    box.addEventListener("input", () => {
+      clearTimeout(timer);
+      timer = setTimeout(apply, 250);
+    });
+    // NetSuite's form would take Enter as a submit (and rerun the search): keep it here.
+    box.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        e.stopPropagation();
+        apply();
+      } else if (e.key === "Escape") {
+        box.value = "";
+        apply();
+      }
+    }, true);
+    ["keypress", "keyup"].forEach((t) =>
+      box.addEventListener(t, (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          e.stopPropagation();
+        }
+      }, true));
+    field.querySelector(".nsh-search-clear").onclick = (e) => {
+      e.preventDefault();
+      box.value = "";
       apply();
     };
   }

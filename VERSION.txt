@@ -1,1 +1,1 @@
-﻿NetSuite Helper 0.31.36, built 03/12/2026 14:39
+﻿NetSuite Helper 0.31.38, built 03/12/2026 15:36
