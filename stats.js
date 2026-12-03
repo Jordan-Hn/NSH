@@ -221,11 +221,30 @@
   // Stock short). null when nothing is picked.
   let filter = null;
   const picked = (type, value) => !!(filter && filter[type] && filter[type].includes(value));
+  // Ship date range (3/12/2026): filter.from / filter.to as yyyy-mm-dd, either may be empty.
+  const hasDates = (f) => !!(f && (f.from || f.to));
+  const keepFilter = (f) => (f.bucket.length || f.stock.length || f.dept.length || hasDates(f) ? f : null);
   function togglePick(type, value) {
     const f = filter || { bucket: [], stock: [], dept: [] };
     f[type] = picked(type, value) ? f[type].filter((v) => v !== value) : f[type].concat(value);
-    filter = f.bucket.length || f.stock.length || f.dept.length ? f : null;
+    filter = keepFilter(f);
   }
+  const isoDay = (iso) => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || "");
+    return m ? dayOf(Number(m[3]) + "/" + Number(m[2]) + "/" + m[1]) : null;
+  };
+  const isoText = (iso) => {
+    const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(iso || "");
+    return m ? Number(m[3]) + "/" + Number(m[2]) + "/" + m[1] : "";
+  };
+  function setDates(from, to) {
+    const f = filter || { bucket: [], stock: [], dept: [] };
+    f.from = from || "";
+    f.to = to || "";
+    filter = keepFilter(f);
+  }
+  const datesText = (f) =>
+    !hasDates(f) ? "" : f.from && f.to ? (f.from === f.to ? "Ship date " + isoText(f.from) : "Ship date from " + isoText(f.from) + " to " + isoText(f.to)) : f.from ? "Ship date from " + isoText(f.from) : "Ship date up to " + isoText(f.to);
 
   function applyFilter(rows, stock, t) {
     const shown = {};
@@ -235,6 +254,8 @@
         if (filter.bucket.length && !filter.bucket.includes(bucket(r, t))) show = false;
         if (filter.dept.length && !filter.dept.includes(r.dept)) show = false;
         if (filter.stock.length && !(stock && stock[r.so] && filter.stock.includes(stock[r.so].state))) show = false;
+        if (filter.from && (r.day == null || r.day < isoDay(filter.from))) show = false;
+        if (filter.to && (r.day == null || r.day > isoDay(filter.to))) show = false;
       }
       r.tr.style.display = show ? "" : "none";
       if (show) shown[bucket(r, t)] = (shown[bucket(r, t)] || 0) + 1;
@@ -423,6 +444,11 @@
         draw(rows, stock);
       };
     });
+    const df = document.getElementById("nsh-dates-field");
+    if (df) {
+      df.querySelector(".nsh-date-from").value = (filter && filter.from) || "";
+      df.querySelector(".nsh-date-to").value = (filter && filter.to) || "";
+    }
     const all = body.querySelector("#nsh-stat-all");
     if (all)
       all.onclick = (e) => {
@@ -442,6 +468,7 @@
     if (filter.bucket.length) parts.push("Ship date: " + filter.bucket.map((v) => LABELS[v]).join(", "));
     if (filter.stock.length) parts.push("Stock: " + filter.stock.map(cap).join(", "));
     if (filter.dept.length) parts.push("Department: " + filter.dept.map((v) => v.split(" : ").pop()).join(", "));
+    if (hasDates(filter)) parts.push(datesText(filter));
     return parts.join("  \u00b7  ");
   }
   function filterLabel() {
@@ -450,6 +477,7 @@
     if (filter.bucket.length) parts.push(filter.bucket.map((v) => LABELS[v].toLowerCase()).join(" or "));
     if (filter.stock.length) parts.push("stock " + filter.stock.join(" or "));
     if (filter.dept.length) parts.push(filter.dept.map((v) => v.split(" : ").pop()).join(" or "));
+    if (hasDates(filter)) parts.push(datesText(filter).replace(/^Ship date /, "").replace(/\/(\d{4})/g, ""));
     return parts.join(", ");
   }
 
@@ -1361,6 +1389,44 @@
       });
     });
     viewField.after(field);
+    addDatesField(field);
+  }
+
+  // Ship date range in the Filters box (3/12/2026): two date boxes after Stock, and Clear.
+  // Works with the Summary counts (all must match); Show all clears it too.
+  function addDatesField(after) {
+    if (document.getElementById("nsh-dates-field")) return;
+    const field = document.createElement("div");
+    field.id = "nsh-dates-field";
+    field.className = "uir-field-wrapper";
+    field.style.cssText = "display:inline-block;vertical-align:top;margin-left:30px";
+    const box = 'type="date" style="height:22px;font-size:12px;border:1px solid #ccc;border-radius:2px;padding:0 4px;color:#333"';
+    field.innerHTML =
+      '<span class="smalltextnolink uir-label" style="display:block">Ship date</span>' +
+      '<span class="uir-field" style="display:inline-flex;align-items:center;gap:6px;font-size:12px;color:#666">' +
+      '<input class="nsh-date-from" aria-label="Ship date from" ' + box + "> to " +
+      '<input class="nsh-date-to" aria-label="Ship date to" ' + box + "> " +
+      '<a href="#" class="dottedlink nsh-date-clear">Clear</a></span>';
+    // Same lettering as the Stock label beside it.
+    const lab = after.querySelector(".uir-label");
+    if (lab) field.querySelector(".uir-label").className = lab.className;
+    after.after(field);
+    const from = field.querySelector(".nsh-date-from");
+    const to = field.querySelector(".nsh-date-to");
+    const apply = () => {
+      setDates(from.value, to.value);
+      if (currentRows && currentRows.length) {
+        applyFilter(currentRows, lastStock, today());
+        draw(currentRows, lastStock);
+      }
+    };
+    from.onchange = apply;
+    to.onchange = apply;
+    field.querySelector(".nsh-date-clear").onclick = (e) => {
+      e.preventDefault();
+      from.value = to.value = "";
+      apply();
+    };
   }
 
   // Settings changed (here or in another tab): show the new View and Stock choice now (3/12/2026).
