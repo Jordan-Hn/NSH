@@ -1004,6 +1004,17 @@
 
   // The address subrecord isn't ready straight after the page loads (NetSuite throws
   // SSS_INVALID_FIELD_ON_SUBRECORD_OPERATION), so wait and try again a few times.
+  // Ready Freight swaps the method (e.g. to Australia Post Express Post) when it can't use the
+  // courier for the address. Put ours back once; if it won't stay, stop and say why, instead of
+  // Aus Post's size and weight errors on Save (4/12/2026).
+  async function keepMethod(w, p, where) {
+    if (w.nlapiGetFieldValue("shipmethod") === p.method.id) return;
+    const was = w.nlapiGetFieldText("shipmethod") || "another method";
+    w.nlapiSetFieldValue("shipmethod", p.method.id);
+    await sleep(2000);
+    if (w.nlapiGetFieldValue("shipmethod") !== p.method.id)
+      throw step(where, "Ready Freight changed the method to " + was + ", which usually means it can't use " + p.method.name + " for this address. Check the address (SOP 3)");
+  }
   async function fixStateWhenReady(w, where, keepLine3, chill, startrack) {
     for (let i = 0; ; i++) {
       try {
@@ -1259,6 +1270,12 @@
       say("Opening " + p.iff.tranid + "...");
       let w = await openPage(ifUrl + "&e=T", "the item fulfilment (edit)", slot);
       if (!w.nlapiSetFieldValue) throw step("Shipping", "the item fulfilment didn't open in edit mode");
+      // A state typed as a word ("Queensland") makes Ready Freight fall back to Aus Post Express as
+      // soon as the method is set, so fix the address first (4/12/2026: it was fixed after the
+      // packages, Ready Freight had already switched, and 2 pallets failed Aus Post's limits).
+      say("Checking the address...");
+      const fixed = await fixStateWhenReady(w, "Shipping", p.row.courier === "PICKUP", p.row.courier === "CHILL", nameMax(p.row.courier));
+      if (fixed) p.fixedState = fixed;
       say("Setting Shipped, " + p.method.name + "...");
       w.nlapiSetFieldValue("shipstatus", "C");
       await sleep(1200);
@@ -1271,10 +1288,8 @@
       if (p.row.ctn) await quickAdd(w, pkgFor(p.row, "CTN"), p.row.ctn, !p.row.plt);
       const want = p.row.plt + p.row.ctn;
       if (countPackages(w) !== want) throw step("Shipping", "Quick Add made " + countPackages(w) + " packages, expected " + want);
-      // A state typed as a word ("Victoria") makes Ready Freight fall back to Aus Post Express: fix it first.
-      const fixed = await fixStateWhenReady(w, "Shipping", p.row.courier === "PICKUP", p.row.courier === "CHILL", nameMax(p.row.courier));
-      if (fixed) p.fixedState = fixed;
       await setDeliveryDate(w, p, "Shipping");
+      await keepMethod(w, p, "Shipping");
       if (dry) {
         p.dryResult = {
           status: w.nlapiGetFieldText("shipstatus"),
@@ -1360,6 +1375,7 @@
         }
         if (countPackages(w) !== want) throw step("Shipped, no consignment, not billed", "packages are " + countPackages(w) + ", expected " + want);
         await setDeliveryDate(w, p, "Shipped, no consignment");
+        await keepMethod(w, p, "Shipped, no consignment, not billed");
         say("Saving again...");
         await saveFulfilment(w, ifId, "Shipped, no consignment, not billed", slot, say);
         say("Shipped. Getting the connote...");
