@@ -1,5 +1,5 @@
 {
-    "version":  "0.32.3",
+    "version":  "0.32.4",
     "files":  [
                   {
                       "path":  "autobill.js",
@@ -279,7 +279,7 @@
                   },
                   {
                       "path":  "manifest.json",
-                      "sha256":  "B6C0DEBA8BED108C586EC7ABEEE72498ACC36C3D6A8546CCABFA714F6C5C640C"
+                      "sha256":  "54DBBB0F24424078F2D9385F5279624C21D32B2628898C79ECFBF4808315C217"
                   },
                   {
                       "path":  "orders.js",
@@ -295,7 +295,7 @@
                   },
                   {
                       "path":  "settings.js",
-                      "sha256":  "00E0E11EB78A3A0B49463B75249A9E20CC5CB042861B2D0A5B1E8F102F79D757"
+                      "sha256":  "89D331B65747241A07E69F99E3FDF4C13771B14C95EAC847AABF39F53D3D6741"
                   },
                   {
                       "path":  "ship.js",
@@ -315,12 +315,12 @@
                   },
                   {
                       "path":  "VERSION.txt",
-                      "sha256":  "56160ED3735080569BB51B188C8388BAC006053F74BFDDC97E16C54B0401ADB7"
+                      "sha256":  "6FDB85D673A8EDB8187BD6E08EDE6AFBBEA6C4B702BD9160BD485A4A7218F474"
                   },
                   {
                       "path":  "waves.js",
                       "sha256":  "69DF814A1EC1353FAE2394DE0AFB867DC21A5CE81FDCB9694C67D34AF5EC66B0"
                   }
               ],
-    "signature":  "DGYFx+ThE0guh0cRuA9Xc4Owgi+MbOHGryt0fPYw2ezJrK+IFyMXQFpbD9A8BlHBreLQoJYOIWz5QU4iCtDdGoy8khmFfOXRZY24rxj0RDoQJFmi7IZrLSe0Uz5UkGXNw1zNujyzAhMKn3yJyPuWJGwWI3AtK/KKh5e1dCOWGyp9JiOYHhPo537N1AMRE8KyHnaJ5MjXVwkQrIhu/QoVvZ15232yABEtq17MtvovBpQCeyeaTWpL5Lk/kS2N0bLGNXdobKN4QbwwQuOdK/UGQdblhvowRRwE0n1l4aaWgX52QoEttMbdwR8nfG7dMtDvOC3MMGxDuxZlo7hksCNc3MPF6RZR9L0+zGZPyrzVwOQ/3w+gy8twOcMySqb8FKvkyme8Bx5HMwFqcGFug5JGPw60v19t9PaYxzDqDvU3TpDPLQHz6Gc00fCrllMCeMjRan6xEU6izfNLcUk4jmjLq5+k1kHu4BfDX5/DOlohMbQDOurnIqkPHGWts50H1tau"
+    "signature":  "nGMt7QUWOoEeHw92hLzRVsCxcbmsKCnPI37k9xnxLD4NphsnFc+9P3zHLBCylraoH3GNL8eOgJAVYh8a6NRpQjfluYL2nBkq3avt1XQgrwt8ov2MT13f79CvKbsevIZeA1RyhfOAkpNGaonyNybgaTR/EnhkF1a5MjWq+Zt49qHoFwMSPsupzOObPG5byDKFbOb3lvc2Y3/DTNwRIyxtmp25gMVwIsynjZ/6mL0tWEfYdmY+3vacHVvLZjU53/Qzpqi+8HrvsSeYLoODg7azUF34ngSoOLiwfZoUw090q8ZgkREVs42ugo66nISxPfYFsvAXWzQ+yophlkPcfR+G76tm2azACGpcDLI0EI1DA9CpGiVMRHpN4yI6EYIVnlvY/oDCFL0cpAI8wbm9RFgmSEoSB/NYI5oIkplKJothOOd+QH4wtJU81f+kv1Y216qivF/LG9k07b2ipAezedodf9jNq5XBRJvJBArsUdxYrK8oLbBBgxeexGWuJPCpIEAQ"
 }

@@ -691,11 +691,20 @@
     });
     $("#nofind").hidden = any;
   });
+  // The last cards can't scroll up to the top, so at the bottom of the page the one picked in
+  // the menu is marked (if it's on screen), otherwise the last card (4/12/2026).
+  let picked = null;
+  navLinks.forEach((a) => a.addEventListener("click", () => (picked = document.querySelector(a.getAttribute("href")))));
   const markNav = () => {
-    let cur = sections[0];
-    sections.forEach((sec) => {
-      if (!sec.classList.contains("hidden-by-find") && sec.getBoundingClientRect().top < 120) cur = sec;
+    const shown = sections.filter((sec) => !sec.classList.contains("hidden-by-find"));
+    let cur = shown[0] || sections[0];
+    shown.forEach((sec) => {
+      if (sec.getBoundingClientRect().top < 120) cur = sec;
     });
+    if (window.innerHeight + window.scrollY >= document.documentElement.scrollHeight - 4 && shown.length) {
+      const top = picked && shown.includes(picked) && picked.getBoundingClientRect().top;
+      cur = top !== null && top !== false && top >= 0 && top < window.innerHeight ? picked : shown[shown.length - 1];
+    }
     navLinks.forEach((a) => a.classList.toggle("on", a.getAttribute("href") === "#" + cur.id));
   };
   window.addEventListener("scroll", markNav, { passive: true });
