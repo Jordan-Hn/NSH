@@ -492,6 +492,7 @@
     const store = {}; // TO -> its store (To Location), for the 1/N ticket blocks
     const state = {}; // SO -> its ship-to state as the ticket code (VIC, NSW...), 2/12/2026
     const names = {}; // order -> customer (SO) or store (TO), shown like Ship Orders (2/12/2026)
+    const entity = {}; // SO -> customer id, for the code guess (4/12/2026)
     if (typeof window.nlapiSearchRecord !== "function") return null;
     for (let i = 0; i < orders.length; i += 50) {
       const any = [];
@@ -513,12 +514,86 @@
           map[tranid] = digits;
           ids[tranid] = r.getId();
           if (tranid.startsWith("TO")) store[tranid] = r.getText("transferlocation") || "";
-          else state[tranid] = stateCode(r.getValue("shipstate"));
+          else {
+            state[tranid] = stateCode(r.getValue("shipstate"));
+            entity[tranid] = r.getValue("entity") || "";
+          }
           names[tranid] = tranid.startsWith("TO") ? String(store[tranid] || "").replace(/^Stores\s*:\s*/i, "") : r.getText("entity") || "";
         }
       });
     }
-    return { tn: map, ids, loc: lookupLocations(ids), store, state, names };
+    return { tn: map, ids, loc: lookupLocations(ids), store, state, names, entity };
+  }
+
+  // ---------- code guess from history (4/12/2026) ----------
+  // A bare SO number has no courier, and the state is only the code for Chill. So look at the
+  // customer's shipped orders (item fulfilments) over the last few months, take the method
+  // used most, and turn it into a code with Settings' Couriers list: Chill = the order's
+  // state, StarTrack = ST, Freeway = FW, Pick up = PU, an own courier = its tracker code.
+  // Codes from the paste always win. Returns { SO: { code, n, of } }.
+  const GUESS_DEFAULT_COURIERS = [
+    { codes: "CHILL", method: "58051" },
+    { codes: "STE", method: "66829" },
+    { codes: "STP", method: "66831" },
+    { codes: "FW", method: "74678", steps: [{ method: "74679" }], pallet: "74679" },
+    { codes: "PICKUP", method: "28953" },
+  ];
+  const TICKET_CODE = { CHILL: "CHILL", STE: "ST", STP: "ST", ST: "ST", FW: "FW", FREEWAY: "FW", PICKUP: "PU", PU: "PU", "PICK UP": "PU" };
+  function methodCodes() {
+    const out = {};
+    const list = setting("couriers", null) || GUESS_DEFAULT_COURIERS;
+    list.forEach((c) => {
+      if (!c || !c.method) return;
+      const first = String(c.codes || "").split(",")[0].trim().toUpperCase();
+      if (!first) return;
+      const code = TICKET_CODE[first] || first;
+      [c.method, c.pallet, c.big].concat((c.steps || []).map((s) => s && s.method)).forEach((m) => {
+        if (m && !out[String(m)]) out[String(m)] = code;
+      });
+    });
+    return out;
+  }
+  function guessCodes(found, pasted) {
+    const out = {};
+    if (!setting("waveGuess", true) || !found || typeof window.nlapiSearchRecord !== "function") return out;
+    const months = Math.min(36, Math.max(1, Number(setting("waveGuessMonths", 12)) || 12));
+    const minN = Math.max(1, Number(setting("waveGuessMin", 2)) || 2);
+    const ent = found.entity || {};
+    const want = Object.keys(ent).filter((o) => ent[o] && !(pasted || {})[o]);
+    const ents = [...new Set(want.map((o) => ent[o]))];
+    const counts = {}; // customer -> { method: shipments }
+    for (let i = 0; i < ents.length; i += 40) {
+      const res =
+        window.nlapiSearchRecord(
+          "itemfulfillment",
+          null,
+          [["entity", "anyof", ents.slice(i, i + 40)], "AND", ["mainline", "is", "T"], "AND", ["trandate", "onorafter", "daysago" + Math.round(months * 30.4)], "AND", ["shipmethod", "noneof", "@NONE@"]],
+          [new window.nlobjSearchColumn("entity", null, "group"), new window.nlobjSearchColumn("shipmethod", null, "group"), new window.nlobjSearchColumn("internalid", null, "count")]
+        ) || [];
+      res.forEach((r) => {
+        const e = r.getValue("entity", null, "group");
+        const m = r.getValue("shipmethod", null, "group");
+        const n = Number(r.getValue("internalid", null, "count")) || 0;
+        if (!e || !m || !n) return;
+        (counts[e] = counts[e] || {})[m] = ((counts[e] || {})[m] || 0) + n;
+      });
+    }
+    const byMethod = methodCodes();
+    want.forEach((o) => {
+      const c = counts[ent[o]];
+      if (!c) return;
+      const byCode = {};
+      let total = 0;
+      Object.keys(c).forEach((m) => {
+        total += c[m];
+        let code = byMethod[m];
+        if (code === "CHILL") code = (found.state || {})[o] || "";
+        if (code) byCode[code] = (byCode[code] || 0) + c[m];
+      });
+      const best = Object.keys(byCode).sort((a, b) => byCode[b] - byCode[a])[0];
+      if (best && byCode[best] >= minN) out[o] = { code: best, n: byCode[best], of: total };
+    });
+    return out;
   }
 
   // Which warehouse each order is waved at. Sales orders: where their stock lines
@@ -1365,6 +1440,14 @@
         let needs = {};
         try {
           found = lookupOrders(parsed.good);
+          if (found) {
+            try {
+              found.guess = guessCodes(found, parsed.codes);
+            } catch (e) {
+              console.warn("Bulk waves: code guess skipped", e);
+              found.guess = {};
+            }
+          }
           already = found ? findWaves(found.ids) : null;
         } catch (err) {
           found = null;
@@ -1414,7 +1497,7 @@
         const commitOn = (o) => !!needs[o] && (commitTick[o] !== undefined ? commitTick[o] : waveTick.has(o));
         const codePick = {};
         let dels = {};
-        const codeJob = { codes: codePick, pasteCodes: parsed.codes || {}, state: found.state || {} };
+        const codeJob = { codes: codePick, pasteCodes: parsed.codes || {}, state: found.state || {}, guess: found.guess || {} };
         const mixedSet = new Set(mixed);
         const noteOf = (o) => {
           if (!tn[o]) return "Not found in NetSuite. Typo?";
@@ -1448,7 +1531,7 @@
                       "<td>" + esc((found.names || {})[o] || "") + "</td>" +
                       "<td>" + esc(already[o] ? already[o].join(", ") : "") + "</td>" +
                       (needList.length ? "<td>" + (ok && needs[o] ? box_("nsh-wc-commit", commitOn(o)) : "") + "</td>" : "") +
-                      (hasSO ? "<td>" + (ok && o.startsWith("SO") ? codeSelect(o, pickedCode(codeJob, o)) : "") + "</td>" : "") +
+                      (hasSO ? "<td>" + (ok && o.startsWith("SO") ? codeHtml(codeJob, o) : "") + "</td>" : "") +
                       "<td>" + box_("nsh-wc-print", printOn(o)) + "</td>" +
                       "<td>" + esc(noteOf(o)) + "</td></tr>"
                     );
@@ -1548,7 +1631,7 @@
                 if (cur && !cur.stopped && !isFinished(cur)) return false;
                 const autoPrint = !!(box.querySelector("#nsh-wave-autoprint") || {}).checked;
                 writeJob(Object.assign(buildJob(parsed, tn, found.ids, skip, already, leftOut), {
-                  loc: found.loc || {}, autoPrint, printState: "", del: readDels(), store: found.store || {}, state: found.state || {}, names: found.names || {},
+                  loc: found.loc || {}, autoPrint, printState: "", del: readDels(), store: found.store || {}, state: found.state || {}, names: found.names || {}, guess: found.guess || {},
                   print, codes: Object.assign({}, codePick),
                 }));
                 return true;
@@ -1660,7 +1743,7 @@
     // Code column (2/12/2026): corporate tickets only, on each order's first row.
     const hasCode = lines.some((o) => o.startsWith("SO") && canPrint(job, o));
     const codeCell = (o, it, nth) =>
-      !hasCode ? "" : "<td>" + (o.startsWith("SO") && canPrint(job, o) && nth === 1 ? codeSelect(o, pickedCode(job, o)) : "") + "</td>";
+      !hasCode ? "" : "<td>" + (o.startsWith("SO") && canPrint(job, o) && nth === 1 ? codeHtml(job, o) : "") + "</td>";
     const hasPrint = lines.some((o) => canPrint(job, o));
     const printCell = (o, nth) =>
       !hasPrint ? "" : "<td>" + (canPrint(job, o) && nth === 1 ? '<input type="checkbox" class="nsh-wave-print" data-order="' + esc(o) + '"' + (printTicked(job, o) ? " checked" : "") + ' title="Print this ticket">' : "") + "</td>";
@@ -1795,8 +1878,15 @@
     if (c !== undefined && c !== "") return c;
     const pasted = (job.pasteCodes || {})[o];
     if (pasted) return pasted;
+    const guess = (job.guess || {})[o];
+    if (guess && guess.code) return guess.code;
     if (!job.state) return ""; // older batch: print.js uses the NetSuite state
     return job.state[o] || "-";
+  }
+  // The code box. A guessed code is just pre-picked, with no note (4/12/2026: the guess
+  // isn't displayed).
+  function codeHtml(job, o) {
+    return codeSelect(o, pickedCode(job, o));
   }
   function codeSelect(order, v) {
     const list = (v === "" ? [["", "State from NetSuite"]] : []).concat(CODE_CHOICES);
@@ -2074,7 +2164,7 @@
   // Test hook (only when a test sets it up before this script runs).
   if (window.__nshWavesTest) {
     Object.assign(window.__nshWavesTest, {
-      parseOrders, buildJob, claimNext, canSave, earlierPending, cleanupStale, finalIssues, isFinished, helpersFor, resultsTable, codeSelect, pickedCode, stateCode, canPrint, printTicked, ticketList, copyWaves,
+      parseOrders, buildJob, claimNext, canSave, earlierPending, cleanupStale, finalIssues, isFinished, helpersFor, resultsTable, codeSelect, codeHtml, guessCodes, methodCodes, pickedCode, stateCode, canPrint, printTicked, ticketList, copyWaves,
       STALE_MS, CLAIM_STALE_MS, READY_STALE_MS, SAVE_STALE_MS,
     });
     return;

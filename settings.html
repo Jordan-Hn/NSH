@@ -159,7 +159,7 @@
     <p class="intro">How orders are shipped, billed and printed when you paste tracker rows.</p>
     <div class="set"><div class="txt"><label for="shipAutoPrint">Print paperwork automatically</label><p>Labels and invoices go to AutoPrint as each order finishes. Off: you get PDFs to print yourself.</p></div>
       <div class="ctl"><input type="checkbox" class="sw" id="shipAutoPrint" data-key="shipAutoPrint"></div></div>
-    <div class="set"><div class="txt"><label for="sleeveDigits">Sleeve code</label><p>How much of the order number goes on the sleeve code, e.g. SO420517 to VIC is 0517 VIC with the last 4.</p></div>
+    <div class="set"><div class="txt"><label for="sleeveDigits">Sleeve code</label><p>How much of the order number goes on the sleeve code, e.g. SO100517 to VIC is 0517 VIC with the last 4.</p></div>
       <div class="ctl"><select id="sleeveDigits" data-key="sleeveDigits"><option value="3">Last 3 digits</option><option value="4">Last 4 digits</option><option value="5">Last 5 digits</option><option value="6">Last 6 digits</option><option value="all">The whole number</option></select></div></div>
     <div class="set"><div class="txt"><label for="toMethod">Store orders: shipping method</label><p>Used for transfer orders going to stores.</p></div>
       <div class="ctl"><select id="toMethod" data-key="toMethod" class="method"></select></div></div>
@@ -194,6 +194,12 @@
       <div class="ctl"><input type="checkbox" class="sw" id="wavesAutoPrint" data-key="wavesAutoPrint"></div></div>
     <div class="set"><div class="txt"><label for="waveHelpers">Extra tabs to speed up waves</label><p>Extra tabs share the work on long lists.</p></div>
       <div class="ctl"><select id="waveHelpers" data-key="waveHelpers"><option value="auto">By list size</option><option value="0">None</option><option value="1">1</option><option value="2">2</option></select></div></div>
+    <div class="set"><div class="txt"><label for="waveGuess">Guess the code from past orders</label><p>For an SO pasted without a courier, use the courier the customer has used most.</p></div>
+      <div class="ctl"><input type="checkbox" class="sw" id="waveGuess" data-key="waveGuess"></div></div>
+    <div class="set"><div class="txt"><label for="waveGuessMonths">How far back to look</label><p>Past shipped orders from this long ago count towards the guess.</p></div>
+      <div class="ctl"><select id="waveGuessMonths" data-key="waveGuessMonths" data-num="1"><option value="3">3 months</option><option value="6">6 months</option><option value="12">12 months</option><option value="24">24 months</option></select></div></div>
+    <div class="set"><div class="txt"><label for="waveGuessMin">Past orders needed</label><p>Fewer than this with one courier, and the code stays as the state.</p></div>
+      <div class="ctl"><select id="waveGuessMin" data-key="waveGuessMin" data-num="1"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="5">5</option></select></div></div>
     <div class="set"><div class="txt"><label for="delFormat">Delivery date format</label><p>How the delivery date stamp is written.</p></div>
       <div class="ctl"><select id="delFormat" data-key="delFormat"><option value="d/m">2/12</option><option value="dd/mm">02/12</option><option value="d/m/yy">2/12/26</option></select></div></div>
     <div class="set block"><div class="txt"><label>Stamps on the tickets</label><p>Click a spot on the ticket to see its stamps. If two stamps share a spot, the higher one in the list wins.</p></div>

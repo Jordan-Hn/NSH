@@ -258,6 +258,9 @@
 /* Pending orders summary (stats.js) on the "Not Printed" saved search. The tables
    use NetSuite's own list classes; this only sets spacing and a few colours. */
 .nsh-stats-tables { display: flex !important; flex-wrap: wrap; gap: 8px 0; margin: 0 0 8px; align-items: flex-start; width: auto !important; }
+/* The summary borrows NetSuite's results-row classes, so each of its tables lit up on its own on
+   hover (4/12/2026). The numbers are clicked one by one, so no row highlight. */
+.nsh-stats-table tr.uir-list-row-tr:hover td { background-color: #fff !important; }
 .nsh-stats-table td.uir-list-header-td, .nsh-stats-table td.uir-list-row-cell { padding: 6px 14px !important; white-space: nowrap; width: auto !important; }
 .nsh-stats-table, table.uir-list-body.nsh-stats-table { width: max-content !important; min-width: 0 !important; max-width: 100%; flex: 0 0 auto; border-collapse: collapse; }
 .nsh-stats-table td.uir-list-row-cell { background: #fff !important; text-align: center; font-size: 13px; }
