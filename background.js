@@ -314,6 +314,39 @@ async function lookupAndFetch(pdfUrl, invoiceId) {
 }
 
 // A NetSuite page to run the lookup in: the page that opened the PDF, or any NetSuite tab.
+function isNetsuiteBlob(url) {
+  return typeof url === "string" && url.startsWith("blob:https://") && isAllowedSite(url.slice(5)) && !url.startsWith(BLOB_PREFIX);
+}
+// Reads a NetSuite page's blob PDF in that page (the opener first, then other tabs on the same
+// site) and returns it as a data: URL, or null.
+async function pdfFromBlob(tab) {
+  const origin = new URL(tab.url.slice(5)).origin;
+  const tabs = (await chrome.tabs.query({ url: origin + "/*" })).filter((t) => t.id !== tab.id);
+  tabs.sort((a, b) => (b.id === tab.openerTabId) - (a.id === tab.openerTabId));
+  for (const t of tabs) {
+    try {
+      const [res] = await withTimeout(
+        chrome.scripting.executeScript({
+          target: { tabId: t.id },
+          world: "MAIN",
+          args: [tab.url],
+          func: async (url) => {
+            const r = await fetch(url);
+            const bytes = new Uint8Array(await r.arrayBuffer());
+            let bin = "";
+            for (let i = 0; i < bytes.length; i += 32768) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 32768));
+            return btoa(bin);
+          },
+        }),
+        10000
+      );
+      const b64 = res && res.result;
+      if (b64 && atob(b64.slice(0, 8)).startsWith("%PDF-")) return "data:application/pdf;base64," + b64;
+    } catch {}
+  }
+  return null;
+}
+
 async function netsuiteTabFor(tab) {
   const ok = (t) => t && t.url && /^https:\/\/[^/]+\.netsuite\.com\/app\//.test(t.url) && !/\/print\//.test(t.url);
   if (tab.openerTabId != null) {
@@ -503,6 +536,22 @@ chrome.action.onClicked.addListener(async (tab) => {
       const entry = hash && (await slipEntry(hash));
       if (!entry) throw new Error("slip not found");
       await chrome.downloads.download({ url: "data:application/pdf;base64," + entry.b64, filename: safeName(entry.name), saveAs: false, conflictAction: "uniquify" });
+      flash(tab.id, "OK", "#1b7f3b");
+    } catch (e) {
+      console.error(e);
+      flash(tab.id, "ERR", "#b00020");
+    }
+    return;
+  }
+  // A PDF a NetSuite page built (Ship Orders' "Print labels" / "Print paperwork" buttons open
+  // it as blob:https://...netsuite.com/...). Only the page that made it can read it, so read
+  // it there and save that (4/12/2026: the icon said NS? on these).
+  if (isNetsuiteBlob(tab.url)) {
+    checkHelper();
+    try {
+      const data = await pdfFromBlob(tab);
+      if (!data) throw new Error("the page that made this PDF isn't open any more");
+      await chrome.downloads.download({ url: data, filename: fileNameFor(tab), saveAs: false, conflictAction: "uniquify" });
       flash(tab.id, "OK", "#1b7f3b");
     } catch (e) {
       console.error(e);

@@ -1,5 +1,5 @@
 {
-    "version":  "0.32.2",
+    "version":  "0.32.3",
     "files":  [
                   {
                       "path":  "autobill.js",
@@ -235,7 +235,7 @@
                   },
                   {
                       "path":  "background.js",
-                      "sha256":  "552BEFFD7CA0DBE8E1705A410B620CD2DB8C1ABC0446AB0715CC2481951AAB40"
+                      "sha256":  "134B03C11B995F879F853B1ED87E6726928B8EA7683BB16D94A6208F6FE1431B"
                   },
                   {
                       "path":  "bulkopen.js",
@@ -279,7 +279,7 @@
                   },
                   {
                       "path":  "manifest.json",
-                      "sha256":  "662B94D8719902FC8E1A5F2DCDA414AFC832F349EB7E9C71A735267977D55C96"
+                      "sha256":  "B6C0DEBA8BED108C586EC7ABEEE72498ACC36C3D6A8546CCABFA714F6C5C640C"
                   },
                   {
                       "path":  "orders.js",
@@ -315,12 +315,12 @@
                   },
                   {
                       "path":  "VERSION.txt",
-                      "sha256":  "F706DD9B1D7E40B9A84A5B1DB848D5A82231A3C7B5D07C43F3BBAF7E9AA304EF"
+                      "sha256":  "56160ED3735080569BB51B188C8388BAC006053F74BFDDC97E16C54B0401ADB7"
                   },
                   {
                       "path":  "waves.js",
                       "sha256":  "69DF814A1EC1353FAE2394DE0AFB867DC21A5CE81FDCB9694C67D34AF5EC66B0"
                   }
               ],
-    "signature":  "IpvBmYRlW6vjcYxGltK8+rkli+oH/dkly/RMFc1eEesqJPo/gTkIykcyh/Xd5hts5CvfbdQlAd6dxpYXVuICzET+nifjGPZ7+mQSba0gzIW2xIxT5qlTDJUk73Z+vuLvRCuWeuB3k+qfhEz84TDrP81aULF8IuF5xOa81tAagBCB4gYARYDD4A7PiaE0dxMEMaiY3xkVnDw8iyEYf74Cna3nk8wlwtM/OZdLh7QEDKwHrF7o7Y986crwOMO0JUJ23AySW1A9ERki+AICL7vvnfCHL3oeY+hXjLx4cA3fSLHYr7xOF6nQWRH01u5sTBhGZVhCXEtaup10/rcoYLhvvGIWp3Ctzu1XiRYwVDfqjdOWJYSv1/6J+8LhgAZLCxVLfTAR1wmjzSGxencH+rsxEM3oKGg7f54qbaiVuLdQbV/RDR9AbRmx5jAdveLciYV5qDUKv9+ZoUkRPeAdovefQ2qPA25LaQVbnszPK+6/yw9dfeZHQhStlPoWwMlgH7OL"
+    "signature":  "DGYFx+ThE0guh0cRuA9Xc4Owgi+MbOHGryt0fPYw2ezJrK+IFyMXQFpbD9A8BlHBreLQoJYOIWz5QU4iCtDdGoy8khmFfOXRZY24rxj0RDoQJFmi7IZrLSe0Uz5UkGXNw1zNujyzAhMKn3yJyPuWJGwWI3AtK/KKh5e1dCOWGyp9JiOYHhPo537N1AMRE8KyHnaJ5MjXVwkQrIhu/QoVvZ15232yABEtq17MtvovBpQCeyeaTWpL5Lk/kS2N0bLGNXdobKN4QbwwQuOdK/UGQdblhvowRRwE0n1l4aaWgX52QoEttMbdwR8nfG7dMtDvOC3MMGxDuxZlo7hksCNc3MPF6RZR9L0+zGZPyrzVwOQ/3w+gy8twOcMySqb8FKvkyme8Bx5HMwFqcGFug5JGPw60v19t9PaYxzDqDvU3TpDPLQHz6Gc00fCrllMCeMjRan6xEU6izfNLcUk4jmjLq5+k1kHu4BfDX5/DOlohMbQDOurnIqkPHGWts50H1tau"
 }
