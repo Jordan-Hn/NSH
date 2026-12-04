@@ -270,12 +270,22 @@ tr.nsh-overdue-row > td, tr.nsh-overdue-row > td.uir-list-row-cell { background:
 .nsh-stock-short { color: #b00020; font-weight: 600; cursor: pointer; }
 .nsh-stock-check { color: #8a5a00; font-weight: 600; cursor: help; }
 .nsh-stock-uncommitted { color: #1f5fa8; font-weight: 600; cursor: pointer; }
+/* Online orders page: Checks tags and Progress (4/12/2026) */
+.nsh-tag { display: inline-block; padding: 0 7px; margin: 1px 0; border-radius: 9px; font-size: 11px; font-weight: 600; line-height: 17px; white-space: nowrap; }
+.nsh-tag-bad { background: #fbe3e3; color: #9b111e; }
+.nsh-tag-warn { background: #fff1d6; color: #8a5a00; }
+.nsh-tag-info { background: #e3ebf6; color: #1f4a85; }
+.nsh-tag-soft { background: #eef0f3; color: #5a5a5a; }
+.nsh-prog-done { color: #1b7f3b; font-weight: 600; }
+.nsh-prog-wave { color: #1f4a85; font-weight: 600; }
+.nsh-prog-note, .nsh-prog-none { color: #6f6f6f; }
 .nsh-stock-wait { color: #888; }
 /* Section headings in the grouped "Not Printed" list (like NetSuite's grey field-group bars) */
 tr.nsh-group-row > td { background: #dfe4eb !important; padding: 6px 15px !important; font: 600 13px "Open Sans", Helvetica, sans-serif; color: #333; border-top: 8px solid #fff; }
 tr.nsh-group-row .nsh-group-count { font-weight: 400; color: #666; margin-left: 6px; }
 .nsh-stock-cell { white-space: nowrap; }
-.nsh-stock-head, .nsh-stock-head .listheader { text-align: left !important; }/* Five Home tiles: the first (Pending Orders) spans the full width so the grid stays even. */
+.nsh-stock-head, .nsh-stock-head .listheader, .nsh-checks-head, .nsh-checks-head .listheader, .nsh-progress-head, .nsh-progress-head .listheader { text-align: left !important; justify-content: flex-start !important; }
+/* Five Home tiles: the first (Pending Orders) spans the full width so the grid stays even. */
 .nsh-home-grid .nsh-home-tile:first-child:nth-last-child(odd) { grid-column: 1 / -1; }
 /* Order Details tables (NetSuite list classes) */
 .nsh-orders-table { width: auto !important; border-collapse: collapse; margin: 0 0 10px; }
@@ -433,3 +443,5 @@ select.nsh-ship-method:focus { outline: 2px solid #607799; outline-offset: 1px; 
 /* Select-all box in a tick-box column's header (2/12/2026) */
 .nsh-th-all { display: inline-flex; align-items: center; gap: 4px; cursor: pointer; font: inherit; color: inherit; margin: 0; }
 .nsh-th-all input { margin: 0; }
+/* The online orders search's Total row has no place among the tiles (4/12/2026). */
+table.nsh-view-tiles tr#totalRow { display: none !important; }

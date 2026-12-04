@@ -34,12 +34,33 @@
   })();
   const setting = (k, d) => (SET[k] === undefined ? d : SET[k]);
   const toolOff = (k) => !!(SET.tools && SET.tools[k] === false);
-  if (toolOff("pending")) return;
 
-  // The search's own results page, or the Home dashboard (its portlet of the same search, 25/11/2026).
-  const onResults = /[?&]searchid=146970(&|$)/.test(location.search);
-  const onHome = /\/app\/center\/card\.nl$/i.test(location.pathname);
-  if (!onResults && !onHome) return;
+  // The pages this file dresses (4/12/2026: the online orders search too). Each one gets its
+  // own copy of everything below: its own filter, remembered View and Helper view switch.
+  // On the Home dashboard each search's portlet is dressed by its own copy.
+  const PROFILES = [
+    {
+      id: "status", tool: "pending", searchIds: ["146970"], title: "Pending Orders", file: "Sales-Order-Status",
+      keys: { view: "nshPendingView", layout: "nshPendingLayout", home: "nshHomePendingView", homeLayout: "nshHomeLayout" },
+      stockAfter: ["AMOUNT"], facts: false, syncSettings: true,
+    },
+    {
+      // "Online - Non-Shopify Sales Orders Pending" (146261) and the copy with Commit Confirmed (202745).
+      id: "online", tool: "online", searchIds: ["202745", "146261"], title: "Online Orders", file: "Online-Orders",
+      keys: { view: "nshOnlineView", layout: "nshOnlineLayout", home: "nshHomeOnlineView", homeLayout: "nshHomeOnlineLayout" },
+      stockAfter: ["AMT INCL. GST", "AMOUNT"], facts: true, syncSettings: false,
+    },
+  ];
+  const HOME = /\/app\/center\/card\.nl$/i.test(location.pathname);
+  const SEARCH_ID = (location.search.match(/[?&]searchid=(\d+)(?:&|$)/) || [])[1];
+  if (HOME) PROFILES.forEach((p) => !toolOff(p.tool) && pendingPage(p));
+  else {
+    const p = PROFILES.find((x) => x.searchIds.includes(SEARCH_ID));
+    if (p && !toolOff(p.tool)) pendingPage(p);
+  }
+
+  function pendingPage(P) {
+  const onHome = HOME;
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
@@ -74,7 +95,8 @@
     const iDate = at("SHIP DATE");
     const iName = at("NAME");
     const iDept = at("DEPARTMENT");
-    return [...resultsTable().querySelectorAll("tr.uir-list-row-tr")].map((tr, n) => {
+    // Not the search's Total row (4/12/2026: the online orders search has one).
+    return [...resultsTable().querySelectorAll("tr.uir-list-row-tr")].filter((tr) => tr.id !== "totalRow").map((tr, n) => {
       const cell = (i) => (i >= 0 && tr.cells[i] ? tr.cells[i].innerText.trim() : "");
       return { tr, n, so: cell(iDoc).toUpperCase(), date: cell(iDate), day: dayOf(cell(iDate)), name: cell(iName), dept: cell(iDept) };
     });
@@ -178,6 +200,147 @@
     return out;
   }
 
+  // ---------- online orders: what each order still needs (4/12/2026) ----------
+  // Commit Confirmed is the auto-commit tick: when sales forget it, the order's stock never
+  // gets committed, so it never reaches Wave Criteria. Pending Approval orders can't be worked
+  // on yet. The search's own colours flagged a department other than Online Store (orange) and a
+  // channel other than KKB (yellow); here they're tags, so an overdue order still reads as overdue.
+  // Progress: an item fulfilment = Fulfilled, else its newest wave, else Not started.
+  const ONLINE_DEPT = "215"; // Sales : Online Consol : Online Store
+  let facts = null; // { SO: { confirmed, approval, dept, deptText, chan, waves: [{ no, status }], fulfilled } }
+  async function loadFacts(rows) {
+    const orders = [...new Set(rows.map((r) => r.so).filter((o) => /^SO\d+$/.test(o)))];
+    const out = {};
+    try {
+      const byId = {};
+      for (let i = 0; i < orders.length; i += 60) {
+        const any = [];
+        orders.slice(i, i + 60).forEach((o, j) => {
+          if (j) any.push("OR");
+          any.push(["tranid", "is", o]);
+        });
+        // The channel is a custom segment: only a formula column can read it on a transaction search.
+        const chan = new window.nlobjSearchColumn("formulatext");
+        chan.setFormula("{cseg_dwr_chan_cat}");
+        (window.nlapiSearchRecord("salesorder", null, [any, "AND", ["mainline", "is", "T"]], [col("tranid"), col("custbodydwr_comit_confirmed"), col("statusref"), col("department"), chan]) || []).forEach((r) => {
+          const so = String(r.getValue("tranid")).toUpperCase();
+          byId[r.getId()] = so;
+          out[so] = {
+            confirmed: r.getValue("custbodydwr_comit_confirmed") === "T",
+            approval: r.getValue("statusref") === "pendingApproval",
+            dept: String(r.getValue("department") || ""),
+            deptText: r.getText("department") || "",
+            chan: r.getValue(chan) || "",
+            waves: [],
+            fulfilled: false,
+          };
+        });
+      }
+      const ids = Object.keys(byId);
+      // Waves: one result per wave line, so small batches (as Bulk Waves does).
+      for (let i = 0; i < ids.length; i += 20) {
+        (window.nlapiSearchRecord("transaction", null, [["type", "anyof", "Wave"], "AND", ["appliedtotransaction", "anyof", ids.slice(i, i + 20)]], [col("tranid"), col("statusref"), col("appliedtotransaction")]) || []).forEach((r) => {
+          const so = byId[r.getValue("appliedtotransaction")];
+          const no = String(r.getValue("tranid") || "");
+          if (so && no && !out[so].waves.some((w) => w.no === no)) out[so].waves.push({ no, status: r.getText("statusref") || r.getValue("statusref") || "" });
+        });
+      }
+      for (let i = 0; i < ids.length; i += 200) {
+        (window.nlapiSearchRecord("transaction", null, [["type", "anyof", "ItemShip"], "AND", ["mainline", "is", "T"], "AND", ["createdfrom", "anyof", ids.slice(i, i + 200)]], [col("createdfrom")]) || []).forEach((r) => {
+          const so = byId[r.getValue("createdfrom")];
+          if (so) out[so].fulfilled = true;
+        });
+      }
+    } catch (err) {
+      console.warn("[NetSuite Helper] online order checks", err);
+    }
+    facts = out;
+    return out;
+  }
+  const FLAG_WORD = { notconfirmed: "Not confirmed", approval: "Pending approval", dept: "Department to check", nostart: "Not started", waved: "Waved", fulfilled: "Fulfilled" };
+  const flagWord = (k) => (k.startsWith("chan:") ? k.slice(5).split(" : ").pop() : FLAG_WORD[k] || k);
+  const isKkb = (chan) => !chan || /(^|: )KKB$/.test(chan);
+  function flagsOf(so) {
+    const f = facts && facts[so];
+    if (!f) return [];
+    const out = [];
+    if (!f.confirmed) out.push("notconfirmed");
+    if (f.approval) out.push("approval");
+    if (f.dept && f.dept !== ONLINE_DEPT) out.push("dept");
+    if (!isKkb(f.chan)) out.push("chan:" + f.chan);
+    out.push(f.fulfilled ? "fulfilled" : f.waves.length ? "waved" : "nostart");
+    return out;
+  }
+  // Summary groups: [{ key, label, n, bad }]. Department and channel counts only when there are some.
+  function flagCounts(rows) {
+    if (!facts) return [[{ key: "", label: "Checks", n: 0, wait: true }]];
+    const n = {};
+    rows.forEach((r) => flagsOf(r.so).forEach((k) => (n[k] = (n[k] || 0) + 1)));
+    const item = (key, label, bad) => ({ key, label, n: n[key] || 0, bad });
+    const checks = [item("notconfirmed", "Not Confirmed", true), item("approval", "Pending Approval")].concat(n.dept ? [item("dept", "Department to Check")] : []);
+    const progress = [item("nostart", "Not Started"), item("waved", "Waved"), item("fulfilled", "Fulfilled")];
+    const chans = Object.keys(n).filter((k) => k.startsWith("chan:")).sort((a, b) => n[b] - n[a]).map((k) => item(k, flagWord(k)));
+    return [checks, progress].concat(chans.length ? [chans] : []);
+  }
+  // Checks and Progress columns, straight after Stock.
+  function drawFacts(rows, stock) {
+    const head = resultsTable().querySelector("tr.uir-list-headerrow");
+    const stockHead = head && head.querySelector(".nsh-stock-head");
+    if (stockHead && !head.querySelector(".nsh-checks-head")) {
+      const mk = (cls, text) => {
+        const th = stockHead.cloneNode(false);
+        th.className = th.className.replace("nsh-stock-head", cls);
+        th.innerHTML = '<div class="listheader">' + text + "</div>";
+        return th;
+      };
+      const progress = mk("nsh-progress-head", "Progress");
+      stockHead.after(progress);
+      stockHead.after(mk("nsh-checks-head", "Checks"));
+    }
+    rows.forEach((r) => {
+      let checks = r.tr.querySelector(".nsh-checks-cell");
+      const stockTd = r.tr.querySelector(".nsh-stock-cell");
+      if (!checks && stockTd) {
+        const progress = document.createElement("td");
+        progress.className = "listtext uir-list-row-cell nsh-progress-cell";
+        checks = document.createElement("td");
+        checks.className = "listtext uir-list-row-cell nsh-checks-cell";
+        stockTd.after(progress);
+        stockTd.after(checks);
+        const bg = stockTd.style.getPropertyValue("background-color");
+        if (bg) [checks, progress].forEach((td) => td.style.setProperty("background-color", bg, "important"));
+      }
+      if (!checks) return;
+      const f = facts && facts[r.so];
+      const progress = r.tr.querySelector(".nsh-progress-cell");
+      if (!facts) {
+        checks.innerHTML = '<span class="nsh-stock-wait">Checking...</span>';
+        progress.textContent = "";
+        return;
+      }
+      if (!f) {
+        checks.textContent = progress.textContent = "";
+        return;
+      }
+      const tag = (cls, text, title) => '<span class="nsh-tag nsh-tag-' + cls + '"' + (title ? ' title="' + esc(title) + '"' : "") + ">" + esc(text) + "</span>";
+      const tags = [];
+      if (!f.confirmed) {
+        // Stock already committed (e.g. by hand) makes it less urgent.
+        const committed = stock && stock[r.so] && stock[r.so].state === "ready";
+        tags.push(committed ? tag("soft", "Not confirmed", "Commit Confirmed isn't ticked, but the stock is already committed") : tag("bad", "Not confirmed", "Commit Confirmed isn't ticked, so the stock won't be committed"));
+      }
+      if (f.approval) tags.push(tag("warn", "Pending approval"));
+      if (f.dept && f.dept !== ONLINE_DEPT) tags.push(tag("warn", "Department: " + (f.deptText.split(" : ").pop() || "none")));
+      if (!isKkb(f.chan)) tags.push(tag("info", f.chan.split(" : ").pop()));
+      checks.innerHTML = tags.join(" ");
+      if (f.fulfilled) progress.innerHTML = '<span class="nsh-prog-done">Fulfilled</span>';
+      else if (f.waves.length) {
+        const w = f.waves.slice().sort((a, b) => (Number(b.no.replace(/\D/g, "")) || 0) - (Number(a.no.replace(/\D/g, "")) || 0))[0];
+        progress.innerHTML = '<span class="nsh-prog-wave">Wave ' + esc(w.no) + "</span>" + (w.status ? ' <span class="nsh-prog-note">' + esc(w.status) + "</span>" : "");
+      } else progress.innerHTML = '<span class="nsh-prog-none">Not started</span>';
+    });
+  }
+
   // How stock items are named (27/11/2026): product code, name, or both. The Stock field
   // next to View picks it; remembered per browser, and the Home portlet follows it too.
   // A choice made on this page is also saved in Settings (3/12/2026), so the two never disagree
@@ -226,7 +389,7 @@
   // ---------- drawing ----------
 
   const LABELS = { overdue: "Overdue", today: "Ship today", tomorrow: "Tomorrow", later: "Later", samples: "Samples", nodate: "No ship date" };
-  // Several counts can be picked at once (24/11/2026): { bucket: [], stock: [], dept: [] }.
+  // Several counts can be picked at once (24/11/2026): { bucket: [], stock: [], dept: [], flag: [] }.
   // Within one kind = either (Overdue or Ship today); across kinds = both (Overdue and
   // Stock short). null when nothing is picked.
   let filter = null;
@@ -235,14 +398,14 @@
   const hasDates = (f) => !!(f && (f.from || f.to));
   // Search words (3/12/2026): filter.q, every word must be somewhere in the row.
   const searchWords = (f) => String((f && f.q) || "").toLowerCase().split(/\s+/).filter(Boolean);
-  const keepFilter = (f) => (f.bucket.length || f.stock.length || f.dept.length || hasDates(f) || searchWords(f).length ? f : null);
+  const keepFilter = (f) => (f.bucket.length || f.stock.length || f.dept.length || f.flag.length || hasDates(f) || searchWords(f).length ? f : null);
   function setSearch(q) {
-    const f = filter || { bucket: [], stock: [], dept: [] };
+    const f = filter || { bucket: [], stock: [], dept: [], flag: [] };
     f.q = String(q || "").trim();
     filter = keepFilter(f);
   }
   function togglePick(type, value) {
-    const f = filter || { bucket: [], stock: [], dept: [] };
+    const f = filter || { bucket: [], stock: [], dept: [], flag: [] };
     f[type] = picked(type, value) ? f[type].filter((v) => v !== value) : f[type].concat(value);
     filter = keepFilter(f);
   }
@@ -255,7 +418,7 @@
     return m ? Number(m[3]) + "/" + Number(m[2]) + "/" + m[1] : "";
   };
   function setDates(from, to) {
-    const f = filter || { bucket: [], stock: [], dept: [] };
+    const f = filter || { bucket: [], stock: [], dept: [], flag: [] };
     f.from = from || "";
     f.to = to || "";
     filter = keepFilter(f);
@@ -271,6 +434,7 @@
         if (filter.bucket.length && !filter.bucket.includes(bucket(r, t))) show = false;
         if (filter.dept.length && !filter.dept.includes(r.dept)) show = false;
         if (filter.stock.length && !(stock && stock[r.so] && filter.stock.includes(stock[r.so].state))) show = false;
+        if (filter.flag.length && !flagsOf(r.so).some((k) => filter.flag.includes(k))) show = false;
         if (filter.from && (r.day == null || r.day < isoDay(filter.from))) show = false;
         if (filter.to && (r.day == null || r.day > isoDay(filter.to))) show = false;
         // Whole row, stock lines included (textContent also has the full stock list).
@@ -296,7 +460,7 @@
       shade(tr, b === "overdue" ? OVERDUE_BG : i % 2 ? STRIPE_BG : "#ffffff", b === "overdue" ? OVERDUE_BG : "#ffffff");
     });
     // Section headings: hide empty ones, show how many are listed.
-    document.querySelectorAll("tr.nsh-group-row").forEach((g) => {
+    resultsTable().querySelectorAll("tr.nsh-group-row").forEach((g) => {
       const n = shown[g.dataset.bucket] || 0;
       g.style.display = n ? "" : "none";
       g.querySelector(".nsh-group-count").textContent = n + (n === 1 ? " order" : " orders");
@@ -346,17 +510,25 @@
         parent.appendChild(r.tr);
       });
     });
+    // The Total row stays last; the search's colour key no longer applies (rows get our colours).
+    const total = parent.querySelector(":scope > tr#totalRow");
+    if (total) parent.appendChild(total);
+    resultsTable().querySelectorAll("tr.uir-list-legend-row").forEach((tr) => (tr.style.display = "none"));
   }
 
   // STOCK column, straight after AMOUNT (or after the last column if there's no AMOUNT).
   function drawStock(rows, stock) {
     const head = resultsTable().querySelector("tr.uir-list-headerrow");
     const headNames = head ? [...head.cells].map((c) => c.innerText.trim().toUpperCase()) : [];
-    let at = headNames.indexOf("AMOUNT");
+    let at = -1;
+    P.stockAfter.forEach((n) => at < 0 && (at = headNames.indexOf(n)));
     if (at < 0) at = headNames.length - 1;
     if (head && !head.querySelector(".nsh-stock-head")) {
       const th = head.cells[at].cloneNode(false);
-      th.className = (head.cells[at].className || "") + " nsh-stock-head";
+      // Not the copied column's id, sort click or right alignment (4/12/2026: copied from an amount
+      // column, the heading sat at the right and a click sorted by amount).
+      th.className = (head.cells[at].className || "").replace(/\buir-list-header-align-\w+/g, "") + " nsh-stock-head";
+      ["id", "onclick", "style"].forEach((a) => th.removeAttribute(a));
       th.innerHTML = '<div class="listheader">Stock</div>';
       head.cells[at].after(th);
     }
@@ -397,11 +569,12 @@
     rows.forEach((r) => {
       const b = bucket(r, t);
       counts[b] = (counts[b] || 0) + 1;
-      depts[r.dept || "(none)"] = (depts[r.dept || "(none)"] || 0) + 1;
+      if (r.dept) depts[r.dept] = (depts[r.dept] || 0) + 1; // none when the list has no Department column (4/12/2026)
       r.tr.classList.toggle("nsh-overdue-row", b === "overdue");
     });
 
     drawStock(rows, stock);
+    if (P.facts) drawFacts(rows, stock);
 
     labelCells(rows);
 
@@ -454,9 +627,10 @@
     const deptCols = Object.keys(depts)
       .sort((a, b) => depts[b] - depts[a])
       .map((d) => [d.split(" : ").pop(), count("dept", d, depts[d])]);
+    const flagTables = P.facts ? flagCounts(rows, stock).map((grp) => table(grp.map((x) => [x.label, x.wait ? '<span class="nsh-stat-zero">Checking...</span>' : count("flag", x.key, x.n, x.bad)]))).join("") : "";
     const body = panel.querySelector(".uir-filters-body");
     body.innerHTML =
-      '<div class="nsh-stats-tables">' + table(when.concat(stockCols)) + table(deptCols) + "</div>" +
+      '<div class="nsh-stats-tables">' + table(when.concat(stockCols)) + flagTables + table(deptCols) + "</div>" +
       (filter ? '<p class="nsh-stats-showing">Showing only ' + esc(filterText()) + '. <a href="#" class="dottedlink" id="nsh-stat-all">Show all</a></p>' : "");
     currentRows = rows;
     body.querySelectorAll(".nsh-stat[data-type]").forEach((b) => {
@@ -495,6 +669,7 @@
     if (filter.bucket.length) parts.push("Ship date: " + filter.bucket.map((v) => LABELS[v]).join(", "));
     if (filter.stock.length) parts.push("Stock: " + filter.stock.map((v) => STOCK_WORD[v] || cap(v)).join(", "));
     if (filter.dept.length) parts.push("Department: " + filter.dept.map((v) => v.split(" : ").pop()).join(", "));
+    if (filter.flag.length) parts.push(filter.flag.map(flagWord).join(", "));
     if (hasDates(filter)) parts.push(datesText(filter));
     if (searchWords(filter).length) parts.push('Search: "' + filter.q + '"');
     return parts.join("  \u00b7  ");
@@ -505,6 +680,7 @@
     if (filter.bucket.length) parts.push(filter.bucket.map((v) => LABELS[v].toLowerCase()).join(" or "));
     if (filter.stock.length) parts.push("stock " + filter.stock.map((v) => (STOCK_WORD[v] || v).toLowerCase()).join(" or "));
     if (filter.dept.length) parts.push(filter.dept.map((v) => v.split(" : ").pop()).join(" or "));
+    if (filter.flag.length) parts.push(filter.flag.map((v) => flagWord(v).toLowerCase()).join(" or "));
     if (hasDates(filter)) parts.push(datesText(filter).replace(/^Ship date /, "").replace(/\/(\d{4})/g, ""));
     if (searchWords(filter).length) parts.push('"' + filter.q + '"');
     return parts.join(", ");
@@ -672,7 +848,7 @@
           exportListed((ex) => {
             const d = new Date();
             const when = String(d.getDate()).padStart(2, "0") + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + d.getFullYear();
-            ex.download("Pending Orders" + (filter ? " - " + filterLabel() : "") + " " + when + ".xlsx");
+            ex.download(P.title + (filter ? " - " + filterLabel() : "") + " " + when + ".xlsx");
           }, { stock: stockTexts() });
         }
     });
@@ -687,7 +863,7 @@
     const d = new Date();
     return String(d.getDate()).padStart(2, "0") + "/" + String(d.getMonth() + 1).padStart(2, "0") + "/" + d.getFullYear();
   };
-  const pageTitle = () => "Pending Orders" + (filter ? " - " + filterLabel() : "");
+  const pageTitle = () => P.title + (filter ? " - " + filterLabel() : "");
 
   // What's showing, section by section, read from the page itself.
   // Read in the plain table layout whatever the View is (tiles hide the header and
@@ -703,7 +879,7 @@
     rows.forEach((r) => {
       const b = bucket(r, t);
       counts[b] = (counts[b] || 0) + 1;
-      depts[r.dept || "(none)"] = (depts[r.dept || "(none)"] || 0) + 1;
+      if (r.dept) depts[r.dept] = (depts[r.dept] || 0) + 1; // none when the list has no Department column (4/12/2026)
       const st = lastStock && lastStock[r.so];
       if (st) stockCounts[st.state]++;
     });
@@ -713,7 +889,8 @@
     const dept = Object.keys(depts)
       .sort((a, b) => depts[b] - depts[a])
       .map((d) => [d.split(" : ").pop(), String(depts[d])]);
-    return [when, dept];
+    const flags = P.facts ? flagCounts(rows, lastStock).map((grp) => grp.filter((x) => x.n).map((x) => [x.label, String(x.n)])).filter((g) => g.length) : [];
+    return [when].concat(flags, [dept]);
   }
   function pageSnapshot() {
     const table = document.getElementById("div__body");
@@ -824,7 +1001,7 @@
         .join("");
     };
     sheet.innerHTML =
-      '<div class="nsh-print-head"><h1>Pending Orders</h1><span>' + esc(todayText()) + "</span></div>" +
+      '<div class="nsh-print-head"><h1>' + esc(P.title) + "</h1><span>" + esc(todayText()) + "</span></div>" +
       (filter ? '<p class="nsh-print-filter">Showing only ' + esc(filterText()) + "</p>" : "") + summaryHtml +
       (layoutNow() === "tiles"
         ? cards()
@@ -841,7 +1018,7 @@
     // The PDF's file name comes from the page title while printing: Sales-Order-Status-26-11-2026
     // (26/11/2026). Put back after.
     const oldTitle = document.title;
-    document.title = "Sales-Order-Status-" + todayText().replace(/\//g, "-");
+    document.title = P.file + "-" + todayText().replace(/\//g, "-");
     const done = () => {
       document.body.classList.remove("nsh-printing");
       pageCss.remove();
@@ -1129,7 +1306,7 @@
     } catch (err) {
       return alert("Image: couldn't make the picture: " + err.message + ".");
     }
-    const name = "Sales-Order-Status-" + todayText().replace(/\//g, "-") + ".png";
+    const name = P.file + "-" + todayText().replace(/\//g, "-") + ".png";
     const blob = new Promise((ok, bad) => cv.toBlob((b) => (b ? ok(b) : bad(new Error("no image"))), "image/png"));
     const save = () =>
       blob.then((b) => {
@@ -1165,7 +1342,7 @@
     const snap = pageSnapshot();
     if (!snap.groups.some((g) => g.rows.length)) return alert("Export: no orders showing.");
     const blob = api.pageWorkbook({
-      title: "Pending Orders",
+      title: P.title,
       subtitle: (filter ? "Showing only " + filterText() + ".  " : "") + "Exported " + todayText() + " from NetSuite",
       summary: snap.summary,
       header: snap.cols.map((c) => c.name),
@@ -1231,6 +1408,8 @@
   // screenshot). Hover shows it, a click keeps it open until you click elsewhere or
   // press Escape. Only where the list is cut short (Normal view).
   function hookStockDetails() {
+    if (window.__nshStockPopHooked) return;
+    window.__nshStockPopHooked = true;
     let pop = null;
     let pinned = false;
     const close = () => {
@@ -1287,7 +1466,7 @@
   // ---------- View: Normal / Large rows / Tiles (24/11/2026) ----------
   // Only a class on the results table plus content.css, so the rows, links, filters,
   // sections and exports are the same in every view. Remembered per browser.
-  const LAYOUT_KEY = "nshPendingLayout";
+  const LAYOUT_KEY = P.keys.layout;
   const LAYOUTS = [
     ["normal", "Normal"],
     ["large", "Large rows"],
@@ -1308,6 +1487,13 @@
   }
   // Tiles show each value under its column name, and place the main ones by name.
   const TILE_AREAS = { "DOCUMENT NUMBER": "doc", "SHIP DATE": "date", "EDIT | VIEW": "edit", NAME: "name", STATUS: "status", DEPARTMENT: "dept", AMOUNT: "amount", MEMO: "memo", STOCK: "stock" };
+  // The online orders search (4/12/2026): its amount and PO columns take those spots; the
+  // smaller columns sit side by side instead of a full line each.
+  if (P.id === "online")
+    Object.assign(TILE_AREAS, {
+      "AMT INCL. GST": "amount", "PO/CHECK NUMBER": "memo", PROGRESS: "mini",
+      CUSTOMER: "mini", "AMT EX GST": "mini", "CREATED BY": "mini", "SALES REP": "mini", "WO REQUIRED": "mini", "COMMIT CONFIRMED (KKB)": "mini", DATE: "mini", "CHANNEL CATEGORY.": "mini",
+    });
   function labelCells(rows) {
     const head = resultsTable().querySelector("tr.uir-list-headerrow");
     if (!head) return;
@@ -1369,7 +1555,7 @@
         try {
           localStorage.setItem(LAYOUT_KEY, v);
         } catch (err) {}
-        tellSettings("pendingView", v);
+        if (P.syncSettings) tellSettings("pendingView", v);
         show();
         applyLayout(v);
       });
@@ -1531,7 +1717,7 @@
   // Helper view on/off (24/11/2026: switch between the old and new page).
   // A NetSuite switch next to EDIT in the list's icon bar (a copy of that one; its
   // look only applies inside the bar). Remembered per browser; flipping reloads.
-  const VIEW_KEY = "nshPendingView";
+  const VIEW_KEY = P.keys.view;
   function helperOn() {
     try {
       return localStorage.getItem(VIEW_KEY) !== "off";
@@ -1587,7 +1773,7 @@
   // by ship date, plain stripes, overdue in light red, the Stock column. A "Helper view"
   // switch in the portlet's title bar turns it off and on (remembered per browser). No
   // Summary or exports there: the portlet only shows one page of the search.
-  const HOME_KEY = "nshHomePendingView";
+  const HOME_KEY = P.keys.home;
   function homeOn() {
     try {
       return localStorage.getItem(HOME_KEY) !== "off";
@@ -1597,7 +1783,11 @@
   }
   const homePortlets = () =>
     [...document.querySelectorAll(".ns-portlet-wrapper")].filter(
-      (w) => w.querySelector("a[href*='searchid=146970']") && w.querySelector("tr.uir-list-headerrow") && !w.querySelector(".nsh-home-header")
+      (w) =>
+        // Not followed by another digit (portlet links can end in "')").
+        P.searchIds.some((id) => [...w.querySelectorAll("a[href*='searchid=" + id + "']")].some((a) => new RegExp("searchid=" + id + "(?![0-9])").test(a.getAttribute("href")))) &&
+        w.querySelector("tr.uir-list-headerrow") &&
+        !w.querySelector(".nsh-home-header")
     );
   function addHomeSwitch(wrap) {
     // In the filter row (next to TOTAL), which is always showing; the title bar's icons
@@ -1659,8 +1849,7 @@
     rows.forEach((r) => {
       const b = bucket(r, t);
       counts[b] = (counts[b] || 0) + 1;
-      const d = r.dept || "(none)";
-      depts[d] = (depts[d] || 0) + 1;
+      if (r.dept) depts[r.dept] = (depts[r.dept] || 0) + 1;
     });
     const sc = { short: 0, check: 0, ready: 0, uncommitted: 0 };
     if (stock) rows.forEach((r) => stock[r.so] && sc[stock[r.so].state]++);
@@ -1673,6 +1862,7 @@
     cell.innerHTML =
       group(["overdue", "today", "tomorrow", "later", "samples", "nodate"].map((b) => stat("bucket", b, LABELS[b], counts[b], b === "overdue")).join("")) +
       group(stock ? stat("stock", "short", "Stock short", sc.short, true) + stat("stock", "uncommitted", "Not committed", sc.uncommitted) + stat("stock", "ready", "Stock ready", sc.ready) + stat("stock", "check", "Stock to check", sc.check) : '<span class="nsh-home-stat"><span class="nsh-home-stat-label">Stock</span><span class="nsh-stat-zero">Checking...</span></span>') +
+      (P.facts ? flagCounts(rows, stock).map((grp) => group(grp.map((x) => (x.wait ? "" : stat("flag", x.key, x.label, x.n, x.bad))).join(""))).join("") : "") +
       group(Object.keys(depts).sort((a, b) => depts[b] - depts[a]).map((d) => stat("dept", d, d.split(" : ").pop(), depts[d])).join("")) +
       (filter ? '<a href="#" class="dottedlink nsh-home-all">Show all</a>' : "");
   }
@@ -1680,7 +1870,7 @@
   // View (Normal / Large rows / Tiles) for the portlet, remembered apart from the Pending
   // Orders page's (the portlet is narrower). Looks like the portlet's own page dropdown
   // (a copy with its ids and handlers removed). Only with Helper view on.
-  const HOME_LAYOUT_KEY = "nshHomeLayout";
+  const HOME_LAYOUT_KEY = P.keys.homeLayout;
   function homeLayout() {
     let v = "normal";
     try {
@@ -1776,6 +1966,10 @@
       const rows = readRows();
       if (!rows || !rows.length) return;
       drawStock(rows, null);
+      if (P.facts) {
+        await loadFacts(rows);
+        drawFacts(rows, null);
+      }
       groupRows(rows, today());
       labelCells(rows);
       applyFilter(rows, null, today());
@@ -1792,6 +1986,7 @@
       }
       ROOT = table;
       drawStock(rows, stock);
+      if (P.facts) drawFacts(rows, stock);
       applyFilter(rows, stock, today()); // section counts ("4 orders") and even stripes
       ROOT = null;
       drawHomeSummary(wrap, table, rows, stock);
@@ -1823,6 +2018,7 @@
     let rows = null;
     for (let i = 0; i < 20 && !(rows = readRows()); i++) await sleep(300);
     if (!rows || !rows.length) return;
+    if (P.facts) await loadFacts(rows);
     draw(rows, null);
     groupRows(rows, today());
     addViewField();
@@ -1847,4 +2043,5 @@
   }
   if (onHome) startHome();
   else start();
+  }
 })();

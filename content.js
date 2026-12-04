@@ -209,6 +209,8 @@
   // built like NetSuite's own portlets, linking to each tool's page.
   const TOOL_PAGES = [
     { key: "pending", name: "Pending Orders", what: "Not printed yet, by ship date, with stock", url: "/app/common/search/searchresults.nl?searchid=146970&whence=" },
+    // The company's online search (4/12/2026); the plugin adds Commit Confirmed and the other checks itself.
+    { key: "online", name: "Online Orders", what: "Non-Shopify online orders, with stock and checks", url: "/app/common/search/searchresults.nl?searchid=146261&whence=" },
     { key: "bulkWaves", name: "Bulk Waves", what: "Paste TOs/SOs, make a wave each, in list order", url: "/app/accounting/wms/orderrelease/searchform/searchorders.nl" },
     { key: "bulkPrint", name: "Bulk Print Picking Tickets", what: "Paste TOs/SOs, one stamped PDF in list order", url: "/app/accounting/print/printform.nl?trantype=salesord&printtype=pickingticket&method=print&title=Picking+Tickets" },
     { key: "shipOrders", name: "Ship Orders", what: "Paste tracker rows, ship, bill and print", url: "/app/common/search/search.nl?searchtype=Transaction&Transaction_TYPE=ItemShip" },

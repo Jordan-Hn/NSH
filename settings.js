@@ -37,7 +37,7 @@
     overdueColour: "#fbe3e3",
     connote: true,
     tidy: true,
-    tools: { pending: true, shipOrders: true, bulkOpen: true, bulkWaves: true, bulkPrint: true, copyRow: true, homeBox: true, helperMenu: true, clickCopy: true },
+    tools: { pending: true, online: true, shipOrders: true, bulkOpen: true, bulkWaves: true, bulkPrint: true, copyRow: true, homeBox: true, helperMenu: true, clickCopy: true },
   };
   const METHODS = [
     ["58051", "Chill Refrigerated Transport - General"],
@@ -51,6 +51,7 @@
   ];
   const TOOLS = [
     ["pending", "Pending Orders page"],
+    ["online", "Online Orders page"],
     ["shipOrders", "Ship Orders"],
     ["bulkOpen", "Bulk Open"],
     ["bulkWaves", "Bulk Waves"],
