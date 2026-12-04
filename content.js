@@ -78,6 +78,8 @@
       try {
         const list = JSON.parse(localStorage.getItem("nshShipMethodList") || "null");
         if (Array.isArray(list) && list.length) chrome.storage.local.set({ nshMethodList: list });
+        const pkgs = JSON.parse(localStorage.getItem("nshPkgTypeList") || "null");
+        if (Array.isArray(pkgs) && pkgs.length) chrome.storage.local.set({ nshPkgTypeList: pkgs });
       } catch (e) {}
     };
     copyMethods();
@@ -216,7 +218,26 @@
     { key: "shipOrders", name: "Ship Orders", what: "Paste tracker rows, ship, bill and print", url: "/app/common/search/search.nl?searchtype=Transaction&Transaction_TYPE=ItemShip#nsh-ship-panel" },
     { key: "bulkOpen", name: "Bulk Open", what: "Paste numbers, open each in a new tab", url: "/app/common/search/search.nl?searchtype=Transaction&Transaction_TYPE=ItemShip#nsh-open-panel" },
   ];
-  const toolPages = () => TOOL_PAGES.filter((t) => toolOn(t.key));
+  // Order, Home box / Helper menu on or off, and links of your own come from Settings
+  // (4/12/2026). Every tool shows once, new tools at the end; own links only to NetSuite pages.
+  const netsuiteLink = (u) => /^\/(?!\/)/.test(u) || /^https:\/\/[\w.-]+\.netsuite\.com\//i.test(u);
+  const escHtml = (x) => String(x == null ? "" : x).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+  function shortcutList() {
+    const out = [];
+    (Array.isArray(SET.shortcuts) ? SET.shortcuts : []).forEach((r) => {
+      if (!r) return;
+      if (r.url !== undefined) {
+        const url = String(r.url || "").trim();
+        if (url && netsuiteLink(url)) out.push({ key: "", name: String(r.name || "").trim() || "My link", what: "", url, home: r.home !== false, menu: r.menu !== false });
+        return;
+      }
+      const t = TOOL_PAGES.find((x) => x.key === r.key);
+      if (t && !out.some((x) => x.key === t.key)) out.push(Object.assign({}, t, { home: r.home !== false, menu: r.menu !== false }));
+    });
+    TOOL_PAGES.forEach((t) => out.some((x) => x.key === t.key) || out.push(Object.assign({}, t, { home: true, menu: true })));
+    return out.filter((t) => !t.key || toolOn(t.key));
+  }
+  const toolPages = (where) => shortcutList().filter((t) => t[where]);
   function addHomeShortcuts() {
     if (!toolOn("homeBox")) return;
     if (!/\/app\/center\/card\.nl$/.test(location.pathname) || !/(^|[?&])sc=-29(&|$)/.test(location.search)) return;
@@ -229,7 +250,7 @@
     box.innerHTML =
       '<div class="ns-portlet-header nsh-home-header"><h2 class="ns-portlet-header-text">NetSuite Helper</h2></div>' +
       '<div class="nsh-home-grid">' +
-      toolPages().map((t) => '<a class="nsh-home-tile" href="' + t.url + '"><span class="nsh-home-name">' + t.name + '</span><span class="nsh-home-what">' + t.what + "</span></a>").join("") +
+      toolPages("home").map((t) => '<a class="nsh-home-tile" href="' + escHtml(t.url) + '"><span class="nsh-home-name">' + escHtml(t.name) + '</span>' + (t.what ? '<span class="nsh-home-what">' + escHtml(t.what) + "</span>" : "") + "</a>").join("") +
       "</div>";
     column.insertBefore(box, column.firstChild);
     applyThemeColour(box);
@@ -283,10 +304,10 @@
     navDrop.className = "nsh-nav-drop";
     navDrop.innerHTML =
       '<div class="nsh-nav-drop-body"><div role="menu" class="' + cls.menu + '">' +
-      toolPages().concat([{ name: "Settings", url: "#nsh-settings" }]).map(
+      toolPages("menu").concat([{ name: "Settings", url: "#nsh-settings" }]).map(
         (t) =>
           '<div role="group" class="' + cls.group + '"><div role="menuitem" class="nsh-nav-row ' + cls.item + '">' +
-          '<a class="' + cls.a + '" href="' + t.url + '"><div class="' + cls.div + '"><span class="' + cls.span + '">' + t.name + "</span></div></a></div></div>"
+          '<a class="' + cls.a + '" href="' + escHtml(t.url) + '"><div class="' + cls.div + '"><span class="' + cls.span + '">' + escHtml(t.name) + "</span></div></a></div></div>"
       ).join("") +
       "</div></div>";
     // Settings opens the extension's Settings page (only the extension can open it).

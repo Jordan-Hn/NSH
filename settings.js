@@ -14,6 +14,9 @@
     workers: 3,
     autoRetry: true,
     shipAutoPrint: true,
+    sleeveDigits: 4,
+    onlineDepts: "Online Store",
+    kkbChannels: "KKB",
     // Tracker COURIER codes (several with commas) -> method; steps = [{ from: N cartons, method }]
     // (1/12/2026, the highest one reached wins); pallet = the method for any pallets ("" = the
     // carton rules decide). Keep in step with ship.js DEFAULT_COURIERS.
@@ -33,6 +36,11 @@
     stockLabel: "both",
     overdueGrace: 0,
     samplesSection: true,
+    tomorrowSection: true,
+    soonDays: 0,
+    summaryHide: {},
+    searchPages: [],
+    shortcuts: null,
     stripeColour: "#e8edf4",
     overdueColour: "#fbe3e3",
     connote: true,
@@ -100,6 +108,9 @@
   // Every active NetSuite shipping method, as Ship Orders last read it (content.js keeps a
   // copy in chrome.storage "nshMethodList"); the short list above until then.
   let ALL_METHODS = METHODS;
+  // Ready Freight package types (4/12/2026), as Ship Orders last read them ("nshPkgTypeList").
+  let PKG_TYPES = [["7", "Tall Large"], ["101", "Pallet"]];
+  const PKG_DEFAULT = { ctn: { type: "7", kg: 4 }, plt: { type: "101", kg: 250 } };
   const methodOpts = () => ALL_METHODS.map((m) => opt(m[0], m[1])).join("");
   const methodName = (id) => (ALL_METHODS.find((m) => m[0] === String(id)) || [, ""])[1];
 
@@ -127,20 +138,32 @@
     t.innerHTML = S.couriers
       .map(
         (r, i) =>
-          `<tr><td><input type="text" data-i="${i}" class="cr-codes" value="${String(r.codes || "").replace(/"/g, "&quot;")}" placeholder="e.g. UBER"></td>` +
-          `<td><select data-i="${i}" class="cr-method"></select></td>` +
-          `<td>` +
+          // One card per courier (4/12/2026): labelled boxes instead of a squeezed table row.
+          `<tr><td><div class="cr-card">` +
+          `<div class="cr-top"><label class="cr-field cr-code-field"><span>Tracker code</span><input type="text" data-i="${i}" class="cr-codes" value="${String(r.codes || "").replace(/"/g, "&quot;")}" placeholder="e.g. UBER"></label>` +
+          `<label class="cr-field"><span>Shipping method</span><select data-i="${i}" class="cr-method"></select></label>` +
+          `<label class="cr-field"><span>With a pallet, use</span><select data-i="${i}" class="cr-pallet"></select></label>` +
+          `<button type="button" data-i="${i}" class="cr-del icon" title="Remove this courier">&#x2715;</button></div>` +
+          `<div class="cr-bottom"><div class="cr-field"><span>Lots of cartons</span>` +
           r.steps
             .map(
               (s, j) =>
-                `<div class="cr-step">From <input type="number" min="2" max="99" data-i="${i}" data-j="${j}" class="cr-from" value="${Number(s.from) || 4}"> cartons ` +
+                `<div class="cr-step">From <input type="number" min="2" max="99" data-i="${i}" data-j="${j}" class="cr-from" value="${Number(s.from) || 4}"> cartons, use ` +
                 `<select data-i="${i}" data-j="${j}" class="cr-step-method"></select>` +
                 `<button type="button" data-i="${i}" data-j="${j}" class="cr-step-del icon" title="Remove this rule">&#x2715;</button></div>`
             )
             .join("") +
-          `<button type="button" data-i="${i}" class="cr-step-add link">+ Add carton rule</button></td>` +
-          `<td><select data-i="${i}" class="cr-pallet"></select></td>` +
-          `<td class="act"><button type="button" data-i="${i}" class="cr-del icon" title="Remove this courier">&#x2715;</button></td></tr>`
+          (r.steps.length ? "" : '<div class="cr-none">Same method, however many cartons.</div>') +
+          `<button type="button" data-i="${i}" class="cr-step-add link">+ Add carton rule</button></div>` +
+          `<div class="cr-field"><span>Packages added</span>` +
+          ["ctn", "plt"]
+            .map(
+              (k) =>
+                `<div class="cr-pkg"><span class="cr-pkg-what">${k === "ctn" ? "Each carton" : "Each pallet"}</span><select data-i="${i}" data-k="${k}" class="cr-pkg-type"></select>` +
+                `<input type="number" min="0.1" max="2000" step="0.1" data-i="${i}" data-k="${k}" class="cr-pkg-kg" value="${Number(r[k + "Kg"]) > 0 ? Number(r[k + "Kg"]) : ""}" placeholder="${PKG_DEFAULT[k].kg}"> kg</div>`
+            )
+            .join("") +
+          `</div></div></div></td></tr>`
       )
       .join("");
     t.querySelectorAll(".cr-method").forEach((s) => {
@@ -179,6 +202,24 @@
       const r = S.couriers[s.dataset.i];
       fillMethod(s, r.pallet, r.palletName, "Same as cartons");
       s.onchange = () => ((r.pallet = s.value), (r.palletName = s.value ? s.options[s.selectedIndex].text : ""), save());
+    });
+    // Packages: blank = the usual type and weight (Tall Large 4 kg, Pallet 250 kg).
+    t.querySelectorAll(".cr-pkg-type").forEach((s) => {
+      const r = S.couriers[s.dataset.i];
+      const k = s.dataset.k;
+      const usual = (PKG_TYPES.find((x) => x[0] === PKG_DEFAULT[k].type) || [, PKG_DEFAULT[k].type])[1];
+      s.innerHTML = opt("", "Usual (" + usual + ")") + PKG_TYPES.map((x) => opt(x[0], x[1])).join("");
+      if (r[k + "Type"] && !PKG_TYPES.some((x) => x[0] === String(r[k + "Type"]))) s.insertAdjacentHTML("beforeend", opt(r[k + "Type"], r[k + "TypeName"] || "Type " + r[k + "Type"]));
+      s.value = r[k + "Type"] || "";
+      s.onchange = () => ((r[k + "Type"] = s.value), (r[k + "TypeName"] = s.value ? s.options[s.selectedIndex].text : ""), save());
+    });
+    t.querySelectorAll(".cr-pkg-kg").forEach((inp) => {
+      inp.onchange = () => {
+        const v = Number(inp.value);
+        S.couriers[inp.dataset.i][inp.dataset.k + "Kg"] = v > 0 ? Math.min(2000, v) : "";
+        drawCouriers();
+        save();
+      };
     });
     const tidy = (v) => v.split(",").map((c) => c.trim().toUpperCase()).filter(Boolean).join(", ");
     t.querySelectorAll(".cr-codes").forEach((inp) => (inp.onchange = () => ((S.couriers[inp.dataset.i].codes = tidy(inp.value)), drawCouriers(), save())));
@@ -318,6 +359,110 @@
     drawStampTiles(clash);
   }
 
+  // ---------- Summary numbers, extra saved searches, shortcuts (4/12/2026) ----------
+  // Ticked = shown. Saved as the ones hidden, so new numbers show until they're unticked.
+  const SUM_BASE = [
+    ["orders", "Orders"], ["bucket:overdue", "Overdue"], ["bucket:today", "Ship today"], ["bucket:tomorrow", "Tomorrow"], ["bucket:soon", "Next few days"],
+    ["bucket:later", "Later"], ["bucket:samples", "Samples"], ["bucket:nodate", "No ship date"], ["stock:short", "Stock short"], ["stock:uncommitted", "Not committed"],
+    ["stock:ready", "Stock ready"], ["stock:check", "Stock to check"], ["dept:*", "Departments"],
+  ];
+  const SUM_ONLINE = SUM_BASE.concat([
+    ["flag:notconfirmed", "Not confirmed"], ["flag:approval", "Pending approval"], ["flag:dept", "Department to check"], ["flag:nostart", "Not started"],
+    ["flag:waved", "Waved"], ["flag:fulfilled", "Fulfilled"], ["flag:chan:*", "Channels (e.g. Dropship)"],
+  ]);
+  function drawSummaryPicks(page, list) {
+    const box = $("#sum-" + page);
+    const hidden = () => (S.summaryHide && S.summaryHide[page]) || [];
+    box.innerHTML = list.map(([k, t]) => `<label><input type="checkbox" data-sum="${k}"${hidden().includes(k) ? "" : " checked"}> ${esc(t)}</label>`).join("");
+    box.querySelectorAll("[data-sum]").forEach((el) => {
+      el.onchange = () => {
+        S.summaryHide = Object.assign({}, S.summaryHide);
+        const h = new Set(hidden());
+        if (el.checked) h.delete(el.dataset.sum);
+        else h.add(el.dataset.sum);
+        S.summaryHide[page] = [...h];
+        save();
+      };
+    });
+  }
+  function drawSearchPages() {
+    const t = $("#searchpages tbody");
+    t.innerHTML = S.searchPages
+      .map(
+        (r, i) =>
+          `<tr><td><input type="text" data-i="${i}" class="sp-id" value="${esc(r.id || "")}" placeholder="e.g. 146970" inputmode="numeric"></td>` +
+          `<td><input type="text" data-i="${i}" class="sp-name" value="${esc(r.name || "").replace(/"/g, "&quot;")}" placeholder="Shown in titles and file names"></td>` +
+          `<td><select data-i="${i}" class="sp-style"><option value="pending">Pending Orders page</option><option value="online">Online Orders page</option></select></td>` +
+          `<td class="act"><button type="button" data-i="${i}" class="sp-del icon" title="Remove this search">&#x2715;</button></td></tr>`
+      )
+      .join("");
+    t.querySelectorAll(".sp-style").forEach((s) => ((s.value = S.searchPages[s.dataset.i].style || "pending"), (s.onchange = () => ((S.searchPages[s.dataset.i].style = s.value), save()))));
+    t.querySelectorAll(".sp-id").forEach((inp) => {
+      inp.onchange = () => {
+        // A pasted address works too: keep the searchid number.
+        const m = inp.value.match(/searchid=(\d+)/i) || inp.value.match(/(\d+)/);
+        S.searchPages[inp.dataset.i].id = m ? m[1] : "";
+        drawSearchPages();
+        save();
+      };
+    });
+    t.querySelectorAll(".sp-name").forEach((inp) => (inp.onchange = () => ((S.searchPages[inp.dataset.i].name = inp.value.trim()), save())));
+    t.querySelectorAll(".sp-del").forEach((b) => (b.onclick = () => (S.searchPages.splice(b.dataset.i, 1), drawSearchPages(), save())));
+  }
+
+  // Shortcuts: the tools in the Home box and Helper menu, in order, plus links of your own.
+  // Keep in step with content.js TOOL_PAGES. null = the usual list.
+  const SHORTCUT_TOOLS = [
+    ["pending", "Pending Orders"], ["online", "Online Orders"], ["bulkWaves", "Bulk Waves"], ["bulkPrint", "Bulk Print Picking Tickets"],
+    ["shipOrders", "Ship Orders"], ["bulkOpen", "Bulk Open"],
+  ];
+  const usualShortcuts = () => SHORTCUT_TOOLS.map(([key]) => ({ key, home: true, menu: true }));
+  // Every tool once, in saved order, new tools at the end; own links kept as they are.
+  function shortcutList() {
+    const out = [];
+    (Array.isArray(S.shortcuts) ? S.shortcuts : usualShortcuts()).forEach((r) => {
+      if (!r) return;
+      if (r.url !== undefined) out.push(r);
+      else if (SHORTCUT_TOOLS.some((t) => t[0] === r.key) && !out.some((x) => x.key === r.key)) out.push(r);
+    });
+    SHORTCUT_TOOLS.forEach(([key]) => out.some((x) => x.key === key) || out.push({ key, home: true, menu: true }));
+    return out;
+  }
+  const netsuiteLink = (u) => /^\/(?!\/)/.test(u) || /^https:\/\/[\w.-]+\.netsuite\.com\//i.test(u);
+  function drawShortcuts() {
+    S.shortcuts = shortcutList();
+    const t = $("#shortcuts tbody");
+    const n = S.shortcuts.length;
+    t.innerHTML = S.shortcuts
+      .map((r, i) => {
+        const tool = r.url === undefined;
+        const name = tool ? (SHORTCUT_TOOLS.find((x) => x[0] === r.key) || [, r.key])[1] : "";
+        const off = tool && S.tools[r.key] === false;
+        return (
+          `<tr><td><div class="order"><button type="button" class="sc-up" data-i="${i}" title="Move up" ${i ? "" : "disabled"}>&#9650;</button>` +
+          `<button type="button" class="sc-down" data-i="${i}" title="Move down" ${i < n - 1 ? "" : "disabled"}>&#9660;</button></div></td>` +
+          (tool
+            ? `<td class="sc-tool">${esc(name)}${off ? " <small>(tool turned off above)</small>" : ""}</td>`
+            : `<td><div class="sc-own"><input type="text" class="sc-name" data-i="${i}" value="${esc(r.name || "").replace(/"/g, "&quot;")}" placeholder="Name">` +
+              `<input type="text" class="sc-url" data-i="${i}" value="${esc(r.url || "").replace(/"/g, "&quot;")}" placeholder="https://...netsuite.com/app/..."></div>` +
+              (r.url && !netsuiteLink(r.url) ? '<div class="clash">Not a NetSuite address, so it isn\'t shown.</div>' : "") + `</td>`) +
+          `<td><input type="checkbox" class="sc-home" data-i="${i}"${r.home !== false ? " checked" : ""}></td>` +
+          `<td><input type="checkbox" class="sc-menu" data-i="${i}"${r.menu !== false ? " checked" : ""}></td>` +
+          `<td class="act">${tool ? "" : `<button type="button" class="icon sc-del" data-i="${i}" title="Remove this link">&#x2715;</button>`}</td></tr>`
+        );
+      })
+      .join("");
+    const upd = () => (drawShortcuts(), save());
+    const move = (i, d) => { const a = S.shortcuts; [a[i], a[i + d]] = [a[i + d], a[i]]; upd(); };
+    t.querySelectorAll(".sc-up").forEach((b) => (b.onclick = () => move(+b.dataset.i, -1)));
+    t.querySelectorAll(".sc-down").forEach((b) => (b.onclick = () => move(+b.dataset.i, 1)));
+    t.querySelectorAll(".sc-home").forEach((c) => (c.onchange = () => ((S.shortcuts[c.dataset.i].home = c.checked), save())));
+    t.querySelectorAll(".sc-menu").forEach((c) => (c.onchange = () => ((S.shortcuts[c.dataset.i].menu = c.checked), save())));
+    t.querySelectorAll(".sc-name").forEach((x) => (x.onchange = () => ((S.shortcuts[x.dataset.i].name = x.value.trim()), save())));
+    t.querySelectorAll(".sc-url").forEach((x) => (x.onchange = () => ((S.shortcuts[x.dataset.i].url = x.value.trim()), upd())));
+    t.querySelectorAll(".sc-del").forEach((b) => (b.onclick = () => (S.shortcuts.splice(b.dataset.i, 1), upd())));
+  }
+
   function draw() {
     document.querySelectorAll("select.method").forEach((s) => (s.innerHTML = methodOpts()));
     $("#tools").innerHTML = TOOLS.map((t) => `<label><input type="checkbox" data-tool="${t[0]}"> ${t[1]}</label>`).join("");
@@ -333,10 +478,28 @@
     });
     document.querySelectorAll("[data-tool]").forEach((el) => {
       el.checked = S.tools[el.dataset.tool] !== false;
-      el.onchange = () => ((S.tools[el.dataset.tool] = el.checked), save());
+      el.onchange = () => ((S.tools[el.dataset.tool] = el.checked), save(), drawShortcuts());
     });
     drawPaperwork();
     drawCouriers();
+    drawSummaryPicks("status", SUM_BASE);
+    drawSummaryPicks("online", SUM_ONLINE);
+    drawSearchPages();
+    drawShortcuts();
+    $("#shortcut-add").onclick = () => {
+      S.shortcuts.push({ name: "", url: "", home: true, menu: true });
+      drawShortcuts();
+    };
+    $("#shortcut-reset").onclick = () => {
+      if (!confirm("Put the shortcuts back to the usual list? Your own links are removed.")) return;
+      S.shortcuts = null;
+      drawShortcuts();
+      save();
+    };
+    $("#searchpage-add").onclick = () => {
+      S.searchPages.push({ id: "", name: "", style: "pending" });
+      drawSearchPages();
+    };
     drawStampList();
     $("#stamp-add").onclick = () => {
       const tile = selTile || ["C", "TL", "B", "D", "TR"].find((k) => !S.stamps.some((r) => r.tile === k)) || "C";
@@ -470,7 +633,8 @@
     S.rev = n.rev;
   });
 
-  chrome.storage.local.get(["nshSettings", "nshMethodList"], (v) => {
+  chrome.storage.local.get(["nshSettings", "nshMethodList", "nshPkgTypeList"], (v) => {
+    if (Array.isArray(v.nshPkgTypeList) && v.nshPkgTypeList.length) PKG_TYPES = v.nshPkgTypeList.map((m) => [String(m.id), String(m.name)]);
     const saved = v.nshSettings || {};
     if (Array.isArray(v.nshMethodList) && v.nshMethodList.length) ALL_METHODS = v.nshMethodList.map((m) => [String(m.id), String(m.name)]);
     S = Object.assign(JSON.parse(JSON.stringify(DEFAULTS)), saved);
@@ -498,4 +662,42 @@
     draw();
     loadPrinters();
   });
+
+  // ---------- Find a setting, and the menu (4/12/2026) ----------
+  // Typing in the box keeps only the settings whose words match (a matching card title keeps the
+  // whole card). The menu marks the card in view.
+  const sections = [...document.querySelectorAll("main section")];
+  const navLinks = [...document.querySelectorAll("nav a")];
+  $("#find").addEventListener("input", () => {
+    const words = $("#find").value.toLowerCase().split(/\s+/).filter(Boolean);
+    const has = (el) => {
+      const text = (el.textContent + " " + [...el.querySelectorAll("option:checked, input[type=text]")].map((x) => x.value || x.textContent).join(" ")).toLowerCase();
+      return words.every((w) => text.includes(w));
+    };
+    let any = false;
+    sections.forEach((sec) => {
+      const head = sec.querySelector("h2").textContent + " " + sec.querySelector(".intro").textContent;
+      const whole = !words.length || words.every((w) => head.toLowerCase().includes(w));
+      let shown = 0;
+      sec.querySelectorAll(".set").forEach((row) => {
+        const ok = whole || has(row);
+        row.classList.toggle("hidden-by-find", !ok);
+        if (ok) shown++;
+      });
+      sec.classList.toggle("hidden-by-find", !shown);
+      const link = navLinks.find((a) => a.getAttribute("href") === "#" + sec.id);
+      if (link) link.classList.toggle("dim", !shown);
+      if (shown) any = true;
+    });
+    $("#nofind").hidden = any;
+  });
+  const markNav = () => {
+    let cur = sections[0];
+    sections.forEach((sec) => {
+      if (!sec.classList.contains("hidden-by-find") && sec.getBoundingClientRect().top < 120) cur = sec;
+    });
+    navLinks.forEach((a) => a.classList.toggle("on", a.getAttribute("href") === "#" + cur.id));
+  };
+  window.addEventListener("scroll", markNav, { passive: true });
+  markNav();
 })();

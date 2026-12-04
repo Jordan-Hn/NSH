@@ -40,17 +40,31 @@
   // On the Home dashboard each search's portlet is dressed by its own copy.
   const PROFILES = [
     {
-      id: "status", tool: "pending", searchIds: ["146970"], title: "Pending Orders", file: "Sales-Order-Status",
+      id: "status", style: "pending", tool: "pending", searchIds: ["146970"], title: "Pending Orders", file: "Sales-Order-Status",
       keys: { view: "nshPendingView", layout: "nshPendingLayout", home: "nshHomePendingView", homeLayout: "nshHomeLayout" },
       stockAfter: ["AMOUNT"], facts: false, syncSettings: true,
     },
     {
       // "Online - Non-Shopify Sales Orders Pending" (146261) and the copy with Commit Confirmed (202745).
-      id: "online", tool: "online", searchIds: ["202745", "146261"], title: "Online Orders", file: "Online-Orders",
+      id: "online", style: "online", tool: "online", searchIds: ["202745", "146261"], title: "Online Orders", file: "Online-Orders",
       keys: { view: "nshOnlineView", layout: "nshOnlineLayout", home: "nshHomeOnlineView", homeLayout: "nshHomeOnlineLayout" },
       stockAfter: ["AMT INCL. GST", "AMOUNT"], facts: true, syncSettings: false,
     },
   ];
+  // More saved searches dressed the same way (Settings, 4/12/2026): each copies the Pending or
+  // Online page, with its own remembered View and Helper view switch. It needs a Document
+  // Number column; Ship Date makes the sections. Summary choices follow the page it copies.
+  (setting("searchPages", []) || []).forEach((s) => {
+    const id = String((s && s.id) || "").replace(/\D/g, "");
+    if (!id || PROFILES.some((p) => p.searchIds.includes(id))) return;
+    const base = PROFILES.find((p) => p.style === (s.style === "online" ? "online" : "pending"));
+    const title = String(s.name || "").trim() || base.title;
+    PROFILES.push(Object.assign({}, base, {
+      id: "s" + id, tool: null, searchIds: [id], title, file: title.replace(/[^\w]+/g, "-").replace(/^-|-$/g, "") || "Orders",
+      keys: { view: "nshView_" + id, layout: "nshLayout_" + id, home: "nshHomeView_" + id, homeLayout: "nshHomeLayout_" + id },
+      stockAfter: ["AMT INCL. GST", "AMOUNT", "AMOUNT (GROSS)", "AMOUNT (NET)", "AMOUNT (FOREIGN CURRENCY)"], syncSettings: false, hideKey: base.id,
+    }));
+  });
   const HOME = /\/app\/center\/card\.nl$/i.test(location.pathname);
   const SEARCH_ID = (location.search.match(/[?&]searchid=(\d+)(?:&|$)/) || [])[1];
   if (HOME) PROFILES.forEach((p) => !toolOff(p.tool) && pendingPage(p));
@@ -104,13 +118,17 @@
 
   const isSamples = (r) => /^Samples\b/i.test(r.name);
 
+  // Sections (Settings, 4/12/2026): Tomorrow can be left out, and a "Next N days" section added.
+  const TOMORROW_ON = setting("tomorrowSection", true) !== false;
+  const SOON_DAYS = Math.min(14, Math.max(0, Number(setting("soonDays", 0)) || 0));
   function bucket(r, t) {
     if (isSamples(r) && setting("samplesSection", true)) return "samples";
     if (r.day == null) return "nodate";
     if (r.day < t - (Number(setting("overdueGrace", 0)) || 0)) return "overdue"; // Settings: days of grace
     if (r.day < t) return "today"; // inside the grace days: still to go today
     if (r.day === t) return "today";
-    if (r.day === t + 1) return "tomorrow";
+    if (r.day === t + 1 && TOMORROW_ON) return "tomorrow";
+    if (SOON_DAYS && r.day <= t + SOON_DAYS) return "soon";
     return "later";
   }
 
@@ -206,7 +224,17 @@
   // on yet. The search's own colours flagged a department other than Online Store (orange) and a
   // channel other than KKB (yellow); here they're tags, so an overdue order still reads as overdue.
   // Progress: an item fulfilment = Fulfilled, else its newest wave, else Not started.
-  const ONLINE_DEPT = "215"; // Sales : Online Consol : Online Store
+  // Which departments and channels are the usual ones (Settings, 4/12/2026): names, compared
+  // with the last part of NetSuite's name ("Sales : Online Consol : Online Store" = Online Store),
+  // case and spacing aside. An empty list turns that check off.
+  const nameList = (v) => String(v == null ? "" : v).split(",").map((x) => x.trim().toLowerCase()).filter(Boolean);
+  const ONLINE_DEPTS = nameList(setting("onlineDepts", "Online Store"));
+  const KKB_CHANS = nameList(setting("kkbChannels", "KKB"));
+  const matchesName = (text, list) => {
+    const full = String(text || "").trim().toLowerCase();
+    return list.some((n) => full === n || full.split(" : ").pop() === n);
+  };
+  const deptOk = (f) => !f.dept || !ONLINE_DEPTS.length || matchesName(f.deptText, ONLINE_DEPTS);
   let facts = null; // { SO: { confirmed, approval, dept, deptText, chan, waves: [{ no, status }], fulfilled } }
   async function loadFacts(rows) {
     const orders = [...new Set(rows.map((r) => r.so).filter((o) => /^SO\d+$/.test(o)))];
@@ -259,14 +287,14 @@
   }
   const FLAG_WORD = { notconfirmed: "Not confirmed", approval: "Pending approval", dept: "Department to check", nostart: "Not started", waved: "Waved", fulfilled: "Fulfilled" };
   const flagWord = (k) => (k.startsWith("chan:") ? k.slice(5).split(" : ").pop() : FLAG_WORD[k] || k);
-  const isKkb = (chan) => !chan || /(^|: )KKB$/.test(chan);
+  const isKkb = (chan) => !chan || !KKB_CHANS.length || matchesName(chan, KKB_CHANS);
   function flagsOf(so) {
     const f = facts && facts[so];
     if (!f) return [];
     const out = [];
     if (!f.confirmed) out.push("notconfirmed");
     if (f.approval) out.push("approval");
-    if (f.dept && f.dept !== ONLINE_DEPT) out.push("dept");
+    if (!deptOk(f)) out.push("dept");
     if (!isKkb(f.chan)) out.push("chan:" + f.chan);
     out.push(f.fulfilled ? "fulfilled" : f.waves.length ? "waved" : "nostart");
     return out;
@@ -330,7 +358,7 @@
         tags.push(committed ? tag("soft", "Not confirmed", "Commit Confirmed isn't ticked, but the stock is already committed") : tag("bad", "Not confirmed", "Commit Confirmed isn't ticked, so the stock won't be committed"));
       }
       if (f.approval) tags.push(tag("warn", "Pending approval"));
-      if (f.dept && f.dept !== ONLINE_DEPT) tags.push(tag("warn", "Department: " + (f.deptText.split(" : ").pop() || "none")));
+      if (!deptOk(f)) tags.push(tag("warn", "Department: " + (f.deptText.split(" : ").pop() || "none")));
       if (!isKkb(f.chan)) tags.push(tag("info", f.chan.split(" : ").pop()));
       checks.innerHTML = tags.join(" ");
       if (f.fulfilled) progress.innerHTML = '<span class="nsh-prog-done">Fulfilled</span>';
@@ -388,7 +416,16 @@
 
   // ---------- drawing ----------
 
-  const LABELS = { overdue: "Overdue", today: "Ship today", tomorrow: "Tomorrow", later: "Later", samples: "Samples", nodate: "No ship date" };
+  const LABELS = { overdue: "Overdue", today: "Ship today", tomorrow: "Tomorrow", soon: "Next " + SOON_DAYS + " days", later: "Later", samples: "Samples", nodate: "No ship date" };
+  // The sections in Summary order, without the ones turned off in Settings.
+  const BUCKETS = ["overdue", "today", "tomorrow", "soon", "later", "samples", "nodate"].filter(
+    (b) => (b !== "tomorrow" || TOMORROW_ON) && (b !== "soon" || SOON_DAYS) && (b !== "samples" || setting("samplesSection", true))
+  );
+  // Summary numbers hidden in Settings (4/12/2026), per page: "orders", "bucket:today",
+  // "stock:ready", "flag:waved", "dept:*" (every department), "flag:chan:*" (every channel).
+  const HIDDEN = new Set(((setting("summaryHide", {}) || {})[P.hideKey || P.id] || []).map(String));
+  const showStat = (type, value) =>
+    !HIDDEN.has(type + ":" + value) && !(type === "dept" && HIDDEN.has("dept:*")) && !(type === "flag" && String(value).startsWith("chan:") && HIDDEN.has("flag:chan:*"));
   // Several counts can be picked at once (24/11/2026): { bucket: [], stock: [], dept: [], flag: [] }.
   // Within one kind = either (Overdue or Ship today); across kinds = both (Overdue and
   // Stock short). null when nothing is picked.
@@ -470,7 +507,7 @@
   // Easier reading (fine to remodel the page): orders grouped under
   // Overdue / Ship today / Tomorrow / Later / Samples headings, by ship date
   // inside each. Rows are moved, not changed, so their links still work.
-  const GROUP_ORDER = ["overdue", "today", "tomorrow", "later", "nodate", "samples"];
+  const GROUP_ORDER = ["overdue", "today", "tomorrow", "soon", "later", "nodate", "samples"];
 
   // The saved search highlights every row bold yellow, written onto each cell as
   // a forced inline style, so it says nothing and is hard to read (
@@ -611,23 +648,25 @@
         ? '<a href="#" class="dottedlink nsh-stat' + (bad ? " nsh-stat-bad" : "") + (on(type, value) ? " nsh-stat-on" : "") + '" data-type="' + type + '" data-value="' + esc(value) + '">' + n + "</a>"
         : '<span class="nsh-stat-zero">0</span>';
     const table = (cols) =>
+      !cols.length ? "" :
       '<table class="uir-list-body nsh-stats-table"><tr class="uir-list-headerrow">' +
       cols.map((c) => '<td class="listheadertd listheadertextb uir-list-header-td"><div class="listheader">' + esc(c[0]) + "</div></td>").join("") +
       '</tr><tr class="uir-list-row-tr uir-list-row-even">' +
       cols.map((c) => '<td class="listtext uir-list-row-cell">' + c[1] + "</td>").join("") +
       "</tr></table>";
-    const when = [["Orders", String(rows.length)]].concat(
-      ["overdue", "today", "tomorrow", "later", "samples", "nodate"].filter((b) => b !== "nodate" || counts[b]).map((b) => [LABELS[b], count("bucket", b, counts[b], b === "overdue")])
+    const when = (showStat("orders", "") && !HIDDEN.has("orders") ? [["Orders", String(rows.length)]] : []).concat(
+      BUCKETS.filter((b) => (b !== "nodate" || counts[b]) && showStat("bucket", b)).map((b) => [LABELS[b], count("bucket", b, counts[b], b === "overdue")])
     );
     const stockCols = stock
-      ? [["Stock Short", count("stock", "short", stockCounts.short, true)], ["Not Committed", count("stock", "uncommitted", stockCounts.uncommitted)], ["Stock Ready", count("stock", "ready", stockCounts.ready)]].concat(
-          stockCounts.check ? [["Stock to Check", count("stock", "check", stockCounts.check)]] : []
-        )
+      ? [["Stock Short", count("stock", "short", stockCounts.short, true), "short"], ["Not Committed", count("stock", "uncommitted", stockCounts.uncommitted), "uncommitted"], ["Stock Ready", count("stock", "ready", stockCounts.ready), "ready"]]
+          .concat(stockCounts.check ? [["Stock to Check", count("stock", "check", stockCounts.check), "check"]] : [])
+          .filter((c) => showStat("stock", c[2]))
       : [["Stock", '<span class="nsh-stat-zero">Checking...</span>']];
     const deptCols = Object.keys(depts)
+      .filter((d) => showStat("dept", d))
       .sort((a, b) => depts[b] - depts[a])
       .map((d) => [d.split(" : ").pop(), count("dept", d, depts[d])]);
-    const flagTables = P.facts ? flagCounts(rows, stock).map((grp) => table(grp.map((x) => [x.label, x.wait ? '<span class="nsh-stat-zero">Checking...</span>' : count("flag", x.key, x.n, x.bad)]))).join("") : "";
+    const flagTables = P.facts ? flagCounts(rows, stock).map((grp) => table(grp.filter((x) => x.wait || showStat("flag", x.key)).map((x) => [x.label, x.wait ? '<span class="nsh-stat-zero">Checking...</span>' : count("flag", x.key, x.n, x.bad)]))).join("") : "";
     const body = panel.querySelector(".uir-filters-body");
     body.innerHTML =
       '<div class="nsh-stats-tables">' + table(when.concat(stockCols)) + flagTables + table(deptCols) + "</div>" +
@@ -883,13 +922,14 @@
       const st = lastStock && lastStock[r.so];
       if (st) stockCounts[st.state]++;
     });
-    const when = [["Orders", String(rows.length)]]
-      .concat(["overdue", "today", "tomorrow", "later", "samples", "nodate"].filter((b) => counts[b]).map((b) => [LABELS[b], String(counts[b])]))
-      .concat([["Stock Short", "short"], ["Not Committed", "uncommitted"], ["Stock Ready", "ready"], ["Stock to Check", "check"]].filter((x) => stockCounts[x[1]]).map((x) => [x[0], String(stockCounts[x[1]])]));
+    const when = (HIDDEN.has("orders") ? [] : [["Orders", String(rows.length)]])
+      .concat(BUCKETS.filter((b) => counts[b] && showStat("bucket", b)).map((b) => [LABELS[b], String(counts[b])]))
+      .concat([["Stock Short", "short"], ["Not Committed", "uncommitted"], ["Stock Ready", "ready"], ["Stock to Check", "check"]].filter((x) => stockCounts[x[1]] && showStat("stock", x[1])).map((x) => [x[0], String(stockCounts[x[1]])]));
     const dept = Object.keys(depts)
+      .filter((d) => showStat("dept", d))
       .sort((a, b) => depts[b] - depts[a])
       .map((d) => [d.split(" : ").pop(), String(depts[d])]);
-    const flags = P.facts ? flagCounts(rows, lastStock).map((grp) => grp.filter((x) => x.n).map((x) => [x.label, String(x.n)])).filter((g) => g.length) : [];
+    const flags = P.facts ? flagCounts(rows, lastStock).map((grp) => grp.filter((x) => x.n && showStat("flag", x.key)).map((x) => [x.label, String(x.n)])).filter((g) => g.length) : [];
     return [when].concat(flags, [dept]);
   }
   function pageSnapshot() {
@@ -1489,7 +1529,7 @@
   const TILE_AREAS = { "DOCUMENT NUMBER": "doc", "SHIP DATE": "date", "EDIT | VIEW": "edit", NAME: "name", STATUS: "status", DEPARTMENT: "dept", AMOUNT: "amount", MEMO: "memo", STOCK: "stock" };
   // The online orders search (4/12/2026): its amount and PO columns take those spots; the
   // smaller columns sit side by side instead of a full line each.
-  if (P.id === "online")
+  if (P.style === "online")
     Object.assign(TILE_AREAS, {
       "AMT INCL. GST": "amount", "PO/CHECK NUMBER": "memo", PROGRESS: "mini",
       CUSTOMER: "mini", "AMT EX GST": "mini", "CREATED BY": "mini", "SALES REP": "mini", "WO REQUIRED": "mini", "COMMIT CONFIRMED (KKB)": "mini", DATE: "mini", "CHANNEL CATEGORY.": "mini",
@@ -1861,13 +1901,13 @@
     const sc = { short: 0, check: 0, ready: 0, uncommitted: 0 };
     if (stock) rows.forEach((r) => stock[r.so] && sc[stock[r.so].state]++);
     const stat = (type, value, label, n, bad) =>
-      n
+      n && showStat(type, value)
         ? '<span class="nsh-home-stat"><span class="nsh-home-stat-label">' + esc(label) + '</span><a href="#" class="nsh-stat' + (bad ? " nsh-stat-bad" : "") + (picked(type, value) ? " nsh-stat-on" : "") +
           '" data-type="' + type + '" data-value="' + esc(value) + '">' + n + "</a></span>"
         : "";
     const group = (html) => (html ? '<span class="nsh-home-group">' + html + "</span>" : "");
     cell.innerHTML =
-      group(["overdue", "today", "tomorrow", "later", "samples", "nodate"].map((b) => stat("bucket", b, LABELS[b], counts[b], b === "overdue")).join("")) +
+      group(BUCKETS.map((b) => stat("bucket", b, LABELS[b], counts[b], b === "overdue")).join("")) +
       group(stock ? stat("stock", "short", "Stock short", sc.short, true) + stat("stock", "uncommitted", "Not committed", sc.uncommitted) + stat("stock", "ready", "Stock ready", sc.ready) + stat("stock", "check", "Stock to check", sc.check) : '<span class="nsh-home-stat"><span class="nsh-home-stat-label">Stock</span><span class="nsh-stat-zero">Checking...</span></span>') +
       (P.facts ? flagCounts(rows, stock).map((grp) => group(grp.map((x) => (x.wait ? "" : stat("flag", x.key, x.label, x.n, x.bad))).join(""))).join("") : "") +
       group(Object.keys(depts).sort((a, b) => depts[b] - depts[a]).map((d) => stat("dept", d, d.split(" : ").pop(), depts[d])).join("")) +

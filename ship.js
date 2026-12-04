@@ -132,7 +132,9 @@
       pallet = m(c.big, c.bigName);
     }
     steps.sort((a, b) => a.from - b.from);
-    return { method: m(c.method, c.name), steps, pallet };
+    // Package type and weight per courier (4/12/2026); blank = the usual (PKG).
+    const pk = (type, name, kg, d) => ({ type: type ? String(type) : d.type, name: type ? String(name || "") : d.name, kg: Number(kg) > 0 ? Number(kg) : d.kg });
+    return { method: m(c.method, c.name), steps, pallet, CTN: pk(c.ctnType, c.ctnTypeName, c.ctnKg, PKG.CTN), PLT: pk(c.pltType, c.pltTypeName, c.pltKg, PKG.PLT) };
   }
   // Settings saved by 0.30.0-0.30.2 (method per built-in courier + own couriers) until the
   // Settings page is next opened, which turns them into the one list.
@@ -280,8 +282,11 @@
   // Code for the back of the sleeve (SOP 2 part G / SOP 6).
   function sleeveCode(row) {
     // Store orders get the same code as sales orders (30/11/2026).
-    // Last 4 digits of the order number (was 3, changed 4/12/2026).
-    const last4 = row.so.slice(-4);
+    // Last 4 digits of the order number (was 3, changed 4/12/2026). Settings picks how many,
+    // or the whole number (4/12/2026).
+    const digits = String(row.so).replace(/^\D+/, "");
+    const n = setting("sleeveDigits", 4);
+    const last4 = n === "all" ? digits : digits.slice(-Math.min(9, Math.max(1, Number(n) || 4)));
     let code = "";
     if (row.courier === "CHILL") code = last4 + " " + (row.state === "ACT" ? "NSW" : row.state);
     else if (row.courier === "STE" || row.courier === "STP") code = last4 + " ST";
@@ -660,6 +665,23 @@
     return [...w.document.querySelectorAll("input[type=button],input[type=submit],button")].find((b) => (b.value || b.textContent || "").trim() === label);
   }
 
+  // Package type and weight for a row: its courier's (Settings), else the usual. Store orders
+  // without a courier cell use the CHILL courier's (4/12/2026).
+  function pkgFor(row, kind) {
+    const rules = row.courierMethods || COURIERS[row.courier] || COURIERS.CHILL;
+    return (rules && rules[kind]) || PKG[kind];
+  }
+  // Ready Freight package types, for the Settings page's package boxes (content.js copies it).
+  function packageTypes() {
+    try {
+      const list = (search("customrecordrsc_freight_packagetype", [["isinactive", "is", "F"]], [col("name").setSort()]) || []).map((r) => ({ id: r.getId(), name: String(r.getValue("name")).replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, "&") }));
+      if (list.length) localStorage.setItem("nshPkgTypeList", JSON.stringify(list));
+      return list;
+    } catch (e) {
+      return [];
+    }
+  }
+
   // Ready Freight's own Quick Add: open its popup code, but hand the values
   // straight to the page the way the popup's Submit does.
   async function quickAdd(w, pkg, qty, replace) {
@@ -996,13 +1018,35 @@
   // StarTrack takes at most 40 characters in Addressee and Attention ('"Attention" exceeds the
   // maximum length of 40 characters for StarTrack', 30/11/2026). Both are cut to the last
   // whole word that fits.
+  // Freeway takes 32 ('"Attention" exceeds the maximum length of 32 characters for Freeway',
+  // 4/12/2026). Any other courier's limit is read from that message and fixed on Save.
   const ST_MAX = 40;
-  function shortName(text) {
+  const NAME_MAX = { STE: 40, STP: 40, FW: 32 };
+  const nameMax = (courier) => NAME_MAX[courier] || 0;
+  function shortName(text, max) {
+    const n = Number(max) || ST_MAX;
     const t = String(text || "").trim();
-    if (t.length <= ST_MAX) return t;
-    const cut = t.slice(0, ST_MAX + 1);
+    if (t.length <= n) return t;
+    const cut = t.slice(0, n + 1);
     const space = cut.lastIndexOf(" ");
-    return (space > 10 ? cut.slice(0, space) : t.slice(0, ST_MAX)).replace(/[\s\-,:;&+.]+$/, "");
+    return (space > 10 ? cut.slice(0, space) : t.slice(0, n)).replace(/[\s\-,:;&+.]+$/, "");
+  }
+  // Attention and Addressee cut to max; returns what changed (the subrecord is committed).
+  function shortenNames(w, max) {
+    const s = w.nlapiEditSubrecord("shippingaddress");
+    if (!s) return [];
+    const changes = [];
+    ["attention", "addressee"].forEach((f) => {
+      const v = String(s.getFieldValue(f) || "").trim();
+      if (v.length > max) {
+        const short = shortName(v, max);
+        s.setFieldValue(f, short);
+        changes.push(f + ' "' + v + '" → "' + short + '"');
+      }
+    });
+    if (changes.length) s.commit();
+    else s.cancel();
+    return changes;
   }
   // Also removes a third street line (23/11/2026): the couriers take two
   // ("number of address lines entered (3) exceeds the selected carrier maximum (2)").
@@ -1035,16 +1079,18 @@
       s.setFieldValue("addr3", "");
       changes.push('line 3 removed: "' + line3 + '"');
     }
-    if (startrack) {
+    // Name length limit: true = StarTrack's 40 (older callers), or the courier's number.
+    const maxLen = startrack === true ? ST_MAX : Number(startrack) || 0;
+    if (maxLen) {
       const attention = String(s.getFieldValue("attention") || "").trim();
-      if (attention.length > ST_MAX) {
-        const short = shortName(attention);
+      if (attention.length > maxLen) {
+        const short = shortName(attention, maxLen);
         s.setFieldValue("attention", short);
         changes.push('attention "' + attention + '" → "' + short + '"');
       }
       const addressee = String(s.getFieldValue("addressee") || "").trim();
-      if (addressee.length > ST_MAX) {
-        const short = shortName(addressee);
+      if (addressee.length > maxLen) {
+        const short = shortName(addressee, maxLen);
         s.setFieldValue("addressee", short);
         changes.push('addressee "' + addressee + '" → "' + short + '"');
       }
@@ -1106,6 +1152,20 @@
       try {
         msg = said.concat(pageMessages(w)).join(" ");
       } catch (e) {}
+      // A name too long for the courier: cut it to the length in the message and save again,
+      // once (4/12/2026).
+      const tooLong = msg && msg.match(/"(?:Attention|Addressee)" exceeds the maximum length of (\d+)/i);
+      if (tooLong && !w.__nshNamesCut) {
+        w.__nshNamesCut = true;
+        let cut = [];
+        try {
+          cut = shortenNames(w, Number(tooLong[1]));
+        } catch (e) {}
+        if (cut.length) {
+          tell("Name too long for the courier, shortened: " + cut.join(", ") + ". Saving again...");
+          return saveFulfilment(w, ifId, where, slot, say);
+        }
+      }
       if (msg) {
         leavePage(w);
         throw step(where, reason(msg));
@@ -1207,12 +1267,12 @@
       if (w.nlapiGetFieldValue("shipmethod") !== p.method.id) throw step("Shipping", "couldn't set the shipping method");
       say("Adding packages...");
       if (countPackages(w)) throw step("Shipping", "it already has Ready Freight packages, check it by hand");
-      if (p.row.plt) await quickAdd(w, PKG.PLT, p.row.plt, true);
-      if (p.row.ctn) await quickAdd(w, PKG.CTN, p.row.ctn, !p.row.plt);
+      if (p.row.plt) await quickAdd(w, pkgFor(p.row, "PLT"), p.row.plt, true);
+      if (p.row.ctn) await quickAdd(w, pkgFor(p.row, "CTN"), p.row.ctn, !p.row.plt);
       const want = p.row.plt + p.row.ctn;
       if (countPackages(w) !== want) throw step("Shipping", "Quick Add made " + countPackages(w) + " packages, expected " + want);
       // A state typed as a word ("Victoria") makes Ready Freight fall back to Aus Post Express: fix it first.
-      const fixed = await fixStateWhenReady(w, "Shipping", p.row.courier === "PICKUP", p.row.courier === "CHILL", p.row.courier === "STE" || p.row.courier === "STP");
+      const fixed = await fixStateWhenReady(w, "Shipping", p.row.courier === "PICKUP", p.row.courier === "CHILL", nameMax(p.row.courier));
       if (fixed) p.fixedState = fixed;
       await setDeliveryDate(w, p, "Shipping");
       if (dry) {
@@ -1288,15 +1348,15 @@
         say("Checking the address state...");
         const w = await openPage(ifUrl + "&e=T", "the item fulfilment (edit)", slot);
         if (!w.nlapiSetFieldValue) throw step("Shipped, no consignment, not billed", "the item fulfilment didn't open in edit mode");
-        const fixed = await fixStateWhenReady(w, "Shipped, no consignment, not billed", p.row.courier === "PICKUP", p.row.courier === "CHILL", p.row.courier === "STE" || p.row.courier === "STP");
+        const fixed = await fixStateWhenReady(w, "Shipped, no consignment, not billed", p.row.courier === "PICKUP", p.row.courier === "CHILL", nameMax(p.row.courier));
         if (fixed) p.fixedState = fixed;
         w.nlapiSetFieldValue("shipmethod", p.method.id);
         await sleep(2000);
         if (w.nlapiGetFieldValue("shipmethod") !== p.method.id) throw step("Shipped, no consignment, not billed", "couldn't set the shipping method to " + p.method.name);
         const want = p.row.plt + p.row.ctn;
         if (countPackages(w) !== want) {
-          if (p.row.plt) await quickAdd(w, PKG.PLT, p.row.plt, true);
-          if (p.row.ctn) await quickAdd(w, PKG.CTN, p.row.ctn, !p.row.plt);
+          if (p.row.plt) await quickAdd(w, pkgFor(p.row, "PLT"), p.row.plt, true);
+          if (p.row.ctn) await quickAdd(w, pkgFor(p.row, "CTN"), p.row.ctn, !p.row.plt);
         }
         if (countPackages(w) !== want) throw step("Shipped, no consignment, not billed", "packages are " + countPackages(w) + ", expected " + want);
         await setDeliveryDate(w, p, "Shipped, no consignment");
@@ -2407,7 +2467,7 @@
   // ---------- start ----------
 
   if (window.__nshShipTest) {
-    Object.assign(window.__nshShipTest, { shortName, courierOfMethod, parseRows, methodFor, sleeveCode, sameCustomer, plan, pasteBack, family, stateFromPostcode, badState, stateCodeOf, fixState, canFill, filledLine, queuePrint, flushPrints, mergeForManual, restoreJob, chillCheck, suburbKey });
+    Object.assign(window.__nshShipTest, { shortName, courierOfMethod, parseRows, methodFor, sleeveCode, pkgFor, sameCustomer, plan, pasteBack, family, stateFromPostcode, badState, stateCodeOf, fixState, canFill, filledLine, queuePrint, flushPrints, mergeForManual, restoreJob, chillCheck, suburbKey });
     return;
   }
   // For checking the suburb/postcode rules against the live Chill list (read-only).
@@ -2416,10 +2476,10 @@
   // Read the shipping methods once a day for the Settings page's method boxes (one search).
   try {
     const old = JSON.parse(localStorage.getItem("nshShipMethodListAt") || "0");
-    if (Date.now() - old > 864e5)
+    if (Date.now() - old > 864e5 || !localStorage.getItem("nshPkgTypeList"))
       setTimeout(() => {
         try {
-          if (shipMethods().length) localStorage.setItem("nshShipMethodListAt", String(Date.now()));
+          if (shipMethods().length && packageTypes().length) localStorage.setItem("nshShipMethodListAt", String(Date.now()));
         } catch (e) {}
       }, 4000);
   } catch (e) {}
