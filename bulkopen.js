@@ -208,6 +208,8 @@
       '<button type="button" id="nsh-open-rows">Copy Tracker Rows</button></div>' +
       '<div id="nsh-open-result"></div></div>';
     p.querySelector(".nsh-fg-title").onclick = () => p.classList.toggle("nsh-collapsed");
+    // From the Ship Orders shortcut: start folded so only that tool shows (4/12/2026).
+    if (location.hash === "#nsh-ship-panel") p.classList.add("nsh-collapsed");
     // Under the Ship Orders panel if it's there, else under the page title.
     const ship = document.getElementById("nsh-ship-panel");
     const anchor = ship || document.querySelector(".uir-page-title") || document.body.firstChild;
@@ -258,6 +260,8 @@
     try {
       folded = localStorage.getItem("nshSearchFormFolded") !== "0";
     } catch (e) {}
+    // Opened from a Helper shortcut: start folded, without changing what's remembered (4/12/2026).
+    if (/^#nsh-(ship|open)-panel$/.test(location.hash)) folded = true;
     set(folded);
     bar.querySelector(".nsh-fg-title").onclick = () => {
       folded = !folded;

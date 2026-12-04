@@ -1704,6 +1704,8 @@
         '<div class="nsh-fg-title" role="button" aria-expanded="true"><span class="nsh-chevron"></span><span class="nsh-fg-text"></span></div>' +
         '<div class="nsh-fg-body"></div>';
       panel.querySelector(".nsh-fg-title").onclick = () => panel.classList.toggle("nsh-collapsed");
+      // From the Bulk Open shortcut: start folded so only that tool shows (4/12/2026).
+      if (location.hash === "#nsh-open-panel") panel.classList.add("nsh-collapsed");
       const anchor = document.querySelector(".uir-page-title") || document.body.firstChild;
       anchor.parentNode.insertBefore(panel, anchor.nextSibling);
       foldSearchForm(panel);
@@ -1750,6 +1752,8 @@
     try {
       folded = localStorage.getItem("nshSearchFormFolded") !== "0";
     } catch (e) {}
+    // Opened from a Helper shortcut: start folded, without changing what's remembered (4/12/2026).
+    if (/^#nsh-(ship|open)-panel$/.test(location.hash)) folded = true;
     set(folded);
     bar.querySelector(".nsh-fg-title").onclick = () => {
       folded = !folded;

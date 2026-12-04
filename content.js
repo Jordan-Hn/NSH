@@ -213,7 +213,7 @@
     { key: "online", name: "Online Orders", what: "Non-Shopify online orders, with stock and checks", url: "/app/common/search/searchresults.nl?searchid=146261&whence=" },
     { key: "bulkWaves", name: "Bulk Waves", what: "Paste TOs/SOs, make a wave each, in list order", url: "/app/accounting/wms/orderrelease/searchform/searchorders.nl" },
     { key: "bulkPrint", name: "Bulk Print Picking Tickets", what: "Paste TOs/SOs, one stamped PDF in list order", url: "/app/accounting/print/printform.nl?trantype=salesord&printtype=pickingticket&method=print&title=Picking+Tickets" },
-    { key: "shipOrders", name: "Ship Orders", what: "Paste tracker rows, ship, bill and print", url: "/app/common/search/search.nl?searchtype=Transaction&Transaction_TYPE=ItemShip" },
+    { key: "shipOrders", name: "Ship Orders", what: "Paste tracker rows, ship, bill and print", url: "/app/common/search/search.nl?searchtype=Transaction&Transaction_TYPE=ItemShip#nsh-ship-panel" },
     { key: "bulkOpen", name: "Bulk Open", what: "Paste numbers, open each in a new tab", url: "/app/common/search/search.nl?searchtype=Transaction&Transaction_TYPE=ItemShip#nsh-open-panel" },
   ];
   const toolPages = () => TOOL_PAGES.filter((t) => toolOn(t.key));
