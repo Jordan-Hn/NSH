@@ -1725,6 +1725,13 @@
       return true;
     }
   }
+  // Return To Criteria and Edit this Search aren't needed with Helper view on (4/12/2026).
+  // Only their own bar is hidden; turning Helper view off brings them back.
+  function hideCriteriaButtons() {
+    const b = document.getElementById("tbl_search") || document.getElementById("tbl_savesearch");
+    const bar = b && b.closest(".uir-control-bar");
+    if (bar && !bar.querySelector("[id^='nsh-']")) bar.style.display = "none";
+  }
   async function addViewSwitch() {
     let edit = null;
     for (let i = 0; i < 20 && !(edit = document.querySelector(".uir-extreme-list-edit-field")); i++) await sleep(300);
@@ -2014,6 +2021,7 @@
   async function start() {
     addViewSwitch();
     if (!helperOn()) return;
+    hideCriteriaButtons();
     hookExcelButton();
     let rows = null;
     for (let i = 0; i < 20 && !(rows = readRows()); i++) await sleep(300);
