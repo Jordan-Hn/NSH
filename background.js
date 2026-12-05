@@ -15,12 +15,12 @@ importScripts("lib/pdf-lib.min.js", "lib/packingslip-fix.js");
 const FOLDER = "AutoPrint";
 
 function flash(tabId, text, color) {
-  chrome.action.setBadgeBackgroundColor({ tabId, color });
-  chrome.action.setBadgeText({ tabId, text });
-  // null = go back to the overall badge (e.g. "AP?" if the helper isn't running).
+  chrome.action.setBadgeBackgroundColor({ tabId, color }).catch(() => {});
+  chrome.action.setBadgeText({ tabId, text }).catch(() => {});
+  // Clearing the tab's own text goes back to the overall badge (e.g. "AP?"); the tab may be
+  // closed by then (5/12/2026: that showed as errors on the Extensions page).
   setTimeout(() => {
-    chrome.action.setBadgeText({ tabId, text: null }).catch(() => chrome.action.setBadgeText({ tabId, text: "" }));
-    chrome.action.setBadgeBackgroundColor({ tabId, color: null }).catch(() => {});
+    chrome.action.setBadgeText({ tabId, text: null }).catch(() => {});
   }, 3000);
 }
 

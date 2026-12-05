@@ -439,6 +439,13 @@ table.nsh-view-tiles tr.uir-list-row-tr > td[data-area="amount"] { grid-area: am
 table.nsh-view-tiles tr.uir-list-row-tr > td[data-area="memo"] { grid-area: memo; }
 /* Stock always last on the tile, under any extra fields (5/12/2026: on Online it sat in the middle). */
 table.nsh-view-tiles tr.uir-list-row-tr > td[data-area="stock"] { grid-area: auto; grid-column: 1 / -1; order: 99; padding-top: 9px !important; padding-bottom: 9px !important; }
+/* Home page lists (5/12/2026): NetSuite's portlet rule squeezes every cell to 1px padding
+   (!important, 4 classes), so the tiles' spacing is repeated here with a stronger selector. */
+.ns-portlet-content table.nsh-view-tiles.listtable > tbody > tr.uir-list-row-tr > td { padding: 5px 12px !important; }
+.ns-portlet-content table.nsh-view-tiles.listtable > tbody > tr.uir-list-row-tr > td[data-area="doc"],
+.ns-portlet-content table.nsh-view-tiles.listtable > tbody > tr.uir-list-row-tr > td[data-area="date"],
+.ns-portlet-content table.nsh-view-tiles.listtable > tbody > tr.uir-list-row-tr > td[data-area="edit"] { padding-top: 9px !important; }
+.ns-portlet-content table.nsh-view-tiles.listtable > tbody > tr.uir-list-row-tr > td[data-area="stock"] { padding-top: 9px !important; padding-bottom: 9px !important; }
 table.nsh-view-tiles tr.uir-list-row-tr > td.nsh-stock-cell[data-label]::before { font-weight: 700; color: #333; }
 table.nsh-view-tiles tr.uir-list-row-tr > td.nsh-stock-cell { box-shadow: inset 0 2px 0 var(--nsh-stock-line, transparent); }
 table.nsh-view-tiles .nsh-stock-brief { display: none; }
