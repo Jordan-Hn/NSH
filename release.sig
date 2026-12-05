@@ -1,5 +1,5 @@
 {
-    "version":  "0.32.42",
+    "version":  "0.32.45",
     "files":  [
                   {
                       "path":  "autobill.js",
@@ -7,7 +7,7 @@
                   },
                   {
                       "path":  "autoprint\\AutoPrint.ps1",
-                      "sha256":  "DF48B23D8B2DC0F3DA7754D26C3DA7E0A566738974E093CA5C9DB1B27CCDA7B5"
+                      "sha256":  "32C362E8252FECA6C245D1FA959BEC3331FCFC4C7998873FB160446AEA8CD41F"
                   },
                   {
                       "path":  "autoprint\\bin\\poppler\\cairo.dll",
@@ -243,7 +243,7 @@
                   },
                   {
                       "path":  "content.css",
-                      "sha256":  "DD506EA6A71F2BF85B47A8424AAE2A9F3F07A2F27F70D77E06AA0AC79A38B6CA"
+                      "sha256":  "CD06C7573E00E2374A16B4A65816797CE21C36312665A6181A62DE201BC64188"
                   },
                   {
                       "path":  "content.js",
@@ -279,7 +279,7 @@
                   },
                   {
                       "path":  "manifest.json",
-                      "sha256":  "F9981F20ADF189FD55B7D22E1549F409C85A6952DCEF90AB0496FEAC32AB1863"
+                      "sha256":  "E73A3EDDCFBF5F0B254DB3AAAFA39A3CE66E27CF0A3169869A69AA70A5D72A46"
                   },
                   {
                       "path":  "orders.js",
@@ -311,16 +311,16 @@
                   },
                   {
                       "path":  "stats.js",
-                      "sha256":  "8F0F05F0B9600C611430B43A1599A5C22D3CDCD03A9CD62315B04637C96BC4F4"
+                      "sha256":  "8486921222C0014571B71365D9FCA59DD51DCCAF1E818FA3010BF2FFBEDF0617"
                   },
                   {
                       "path":  "VERSION.txt",
-                      "sha256":  "331818BD24C802B387FAC296D1429A2B3DE0E1FC1A08A27EFA82BCB9DAA33307"
+                      "sha256":  "0668EBC7723ADB6A0257548C76A0996429B528AC7F9E0912D267AEE2C5EAE4A9"
                   },
                   {
                       "path":  "waves.js",
                       "sha256":  "C3B0E28AB49F0E46EF29237861C4D390CABC51A1E176FDDF885FA0578F9038C4"
                   }
               ],
-    "signature":  "A9iKhRZZrQg+7+kFhm6tTKwq9lWgxh3+q65ULpufCS+wBtakuBQpDYsotsk1M5y6Sp0H649+vsYJ6HPUji89U/8CkBe7FWyh+T0AzzuyzO6DuAPtJR37fuWCyl5ACl3bHu36tOFcla3Gq5MNQ7LqicYaxvwUFAmfTa+yTX9NL3ulgGqojqju6eKvZFpTrEcVwDZ32bFD88PMJofaKl/IzdrVOgnV5THk9h1vBSA28ByPuFi0eUSTyiUaLUOXMeOvjswM8BkXPgVsnpD+G3FYhD7VMFtqGTZPRvGMDEWWKUjai77Zr7lWL1YrCAseP6lgogyctp6/zOyirax/6RH9/iw6svPY9lDgUog8qrih4gn5efQpsdaFNLRAW2d4NzWXFMDFNgw6Oix0Dwfb8AiqosSTe9b1TPHSAjJYkRc+HqkJ3sPfuRQP+8qZFxkCzGa3HF++mYlRSWMMEsirjQKsoqIT7nBnTR0mwJibQ189uxQKzM1uGX5vyhH6e8YKJ4+L"
+    "signature":  "nXPPlnAphH9mefQKvkmzSAmtivEid7FFTt6GppMr52dsl/j2s3MB7rBLjWn10TLoNZeAtQCyZrcLJYjb6zUudo/4mkTU81m02TNChFIBSqUwievZ3Pa0p62u0Llu9zvDSRtrdfi2Rek1E6Y15oBm60qi3GzNRIiM7Ffk4vUaqyvMz1Zqy+zPSgxBsYUg8HwdMf/yu6hHEXVGOxFJlfC4hIpMrDUvPwuKyYUkD5kuESAY/mD2ejBwjDU79U39arTk59OWM94ykFNuT+DHjjyUX0nAMWuf1Es2cMOUT8yQdDF7ZP4YhmU8hbWfk6IA/KA6Ci5X6zN+DptHvK9j06V1nlZ01WzsBCRlouiuoDSaw1m/WMBA1uo4jKiFlw2Rctkm3Jelx01nxC+jyWOfX0eU0OipsHztGOH6bH8aGHWgKauMhGkrfFxjFapXiLu11J84ITgKc2xhc2kTFcvFolWpzzdr6oEPNVLgx02Ib3x/FkQpLVgxx9CONAjAqSTkSRqh"
 }

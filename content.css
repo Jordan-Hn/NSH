@@ -373,11 +373,11 @@ table.nsh-view-tiles > tbody { display: grid !important; grid-template-columns: 
    like part of the page, not holes. */
 table.nsh-view-tiles > tbody { align-items: start; background: #e6eaf0; }
 /* Pending/Online: one grey band per row of tiles instead (stats.js drawBands), more room between rows. */
-#div__body.nsh-view-tiles { position: relative; z-index: 1; background: transparent !important; }
-#div__body.nsh-view-tiles > tbody { background: transparent; row-gap: 30px; padding-top: 16px; }
-#nsh-row-bands { position: absolute; left: 0; top: 0; width: 0; height: 0; z-index: 0; pointer-events: none; }
+table.nsh-banded.nsh-view-tiles { position: relative; z-index: 1; background: transparent !important; }
+table.nsh-banded.nsh-view-tiles > tbody { background: transparent; row-gap: 30px; padding-top: 16px; }
+.nsh-row-bands { position: absolute; left: 0; top: 0; width: 0; height: 0; z-index: 0; pointer-events: none; }
 /* Bands (5/12/2026, "more obvious"): a clear mid grey with a darker edge, on white, 14px apart. */
-#nsh-row-bands > div { position: absolute; background: #d3dae4; border: 1px solid #b9c3d0; border-radius: 6px; box-sizing: border-box; }
+.nsh-row-bands > div { position: absolute; background: #d3dae4; border: 1px solid #b9c3d0; border-radius: 6px; box-sizing: border-box; }
 .nsh-bands-host { background-color: #fff !important; }
 /* Long stock lists: the first few lines, then "+N more" (stats.js STOCK_SHOW). Only tiles fold. */
 .nsh-stock-more { display: none; }

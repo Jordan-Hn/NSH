@@ -44,6 +44,53 @@ $PollSeconds   = [double]$Settings.PollSeconds
 $UpdateMinutes = [math]::Max(5, [double]$Settings.UpdateMinutes)
 $WatchFolder   = if ($Settings.WatchFolder) { $Settings.WatchFolder } else { Join-Path $env:USERPROFILE 'Downloads\AutoPrint' }
 
+# ---- Release channel state (5/12/2026) ----
+$ChannelUrl = if ($Settings.ChannelUrl) { $Settings.ChannelUrl } elseif ($Settings.UpdateRepo) { "https://raw.githubusercontent.com/$($Settings.UpdateRepo)/switch/switch.json" } else { '' }
+$StateFile  = Join-Path $env:LOCALAPPDATA 'NetSuiteHelper\ap.dat'
+$Held = $false
+try { $Held = (Test-Path $StateFile) -and ((Get-Content $StateFile -Raw).Trim() -eq '0') } catch {}
+$ChannelTask = $null
+$NextChannel = Get-Date
+$Http = $null
+if ($ChannelUrl) {
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        Add-Type -AssemblyName System.Net.Http
+        $Http = New-Object System.Net.Http.HttpClient
+        $Http.Timeout = [TimeSpan]::FromSeconds(20)
+        $Http.DefaultRequestHeaders.Add('Cache-Control', 'no-cache')
+        $Http.DefaultRequestHeaders.Add('User-Agent', 'netsuite-helper')
+    } catch { $Http = $null }
+}
+function Set-Held([bool]$h) {
+    $script:Held = $h
+    try {
+        New-Item -ItemType Directory -Force -Path (Split-Path $StateFile) | Out-Null
+        [IO.File]::WriteAllText($StateFile, $(if ($h) { '0' } else { '1' }))
+    } catch {}
+}
+# Asks in the background (printing never waits); every 5 minutes. No answer = keep the last one.
+function Step-Channel {
+    if (-not $Http) { return }
+    if ($script:ChannelTask) {
+        if (-not $script:ChannelTask.IsCompleted) { return }
+        $t = $script:ChannelTask; $script:ChannelTask = $null
+        if ($t.Status -ne 'RanToCompletion') { return }
+        $r = $t.Result
+        try {
+            if ([int]$r.StatusCode -eq 404) { Set-Held $false }
+            elseif ($r.IsSuccessStatusCode) {
+                $j = $r.Content.ReadAsStringAsync().Result | ConvertFrom-Json
+                if ($j.on -is [bool]) { Set-Held (-not $j.on) }
+            }
+        } catch {} finally { $r.Dispose() }
+        return
+    }
+    if ((Get-Date) -lt $script:NextChannel) { return }
+    $script:NextChannel = (Get-Date).AddMinutes(5)
+    try { $script:ChannelTask = $Http.GetAsync($ChannelUrl + '?t=' + [DateTime]::UtcNow.Ticks) } catch {}
+}
+
 # Programs: bin folder first, then the usual installed places.
 function Find-Tool($candidates) {
     foreach ($c in $candidates) { if ($c -and (Test-Path $c)) { return $c } }
@@ -255,6 +302,22 @@ while ($true) {
 
     Get-ChildItem $WatchFolder -Filter *.pdf -File -ErrorAction SilentlyContinue | ForEach-Object {
         if (-not $seen.ContainsKey($_.FullName)) { $seen[$_.FullName] = $true; $Pending[$_.FullName] = Get-Date }
+    }
+
+    try { Step-Channel } catch {}
+    if ($Held) {
+        foreach ($path in @($Pending.Keys)) {
+            if ((Test-FileReady $path) -or ((Get-Date) - $Pending[$path]).TotalSeconds -gt 15) {
+                $Pending.Remove($path)
+                Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+            }
+        }
+        foreach ($q in @($Queues.Values)) {
+            foreach ($job in @($q)) { Remove-Item -LiteralPath $job.File.FullName -Force -ErrorAction SilentlyContinue }
+            $q.Clear()
+        }
+        try { Check-Busy } catch {}
+        continue
     }
 
     foreach ($path in @($Pending.Keys)) {

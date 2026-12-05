@@ -167,7 +167,7 @@
     if (old) old.remove();
     const wrap = document.createElement("div");
     wrap.id = "nsh-tile-zoom";
-    const table = document.getElementById("div__body");
+    const table = tr.closest("table") || document.getElementById("div__body");
     // Close button sits in its own bar above the tile so the tile never covers it (5/12/2026).
     wrap.innerHTML = '<div class="nsh-zoom-box"><div class="nsh-zoom-bar"><a href="#" class="nsh-zoom-close" title="Close (Esc)">\u2715</a></div><div class="nsh-zoom-scroll"><table class="' + table.className + ' nsh-zoom-table"><tbody></tbody></table></div></div>';
     const copy = tr.cloneNode(true);
@@ -206,16 +206,17 @@
     const td = a.closest("td");
     const open = td.classList.toggle("nsh-stock-open");
     a.textContent = open ? "Show less" : "+" + a.dataset.n + " more";
-    drawBands();
+    drawBands(td.closest("table"));
   }, true);
   // Grey band behind each row of tiles (5/12/2026: hard to tell where one row ends).
   // Tiles have their own heights, so the bands are placed from where the tiles actually sit, and
   // redrawn whenever the list changes size (filter, expand, stock, window).
-  let bandsWatch = null;
-  function drawBands() {
-    const table = document.getElementById("div__body");
-    const old = document.getElementById("nsh-row-bands");
+  // Also the Home page lists (5/12/2026: their tiles had no bands or enlarge button).
+  function drawBands(table) {
+    if (!table || !table.tagName) table = document.getElementById("div__body");
+    const old = table && table.__nshBands;
     const tiles = !!(table && table.classList.contains("nsh-view-tiles") && table.tBodies[0]);
+    if (table) table.classList.toggle("nsh-banded", tiles);
     if (table && table.parentElement) {
       // White behind the bands: NetSuite's own grey on this box beats a stylesheet, so set it here.
       const box = table.parentElement;
@@ -233,8 +234,9 @@
     if (!layer || layer.parentElement !== host) {
       if (old) old.remove();
       layer = document.createElement("div");
-      layer.id = "nsh-row-bands";
+      layer.className = "nsh-row-bands";
       host.insertBefore(layer, table);
+      table.__nshBands = layer;
     }
     // An enlarge button on each tile (beside Edit | View).
     table.querySelectorAll('tr.uir-list-row-tr > td[data-area="edit"]').forEach((td) => {
@@ -264,9 +266,9 @@
         return '<div style="top:' + Math.round(top - hr.top + host.scrollTop) + "px;height:" + Math.round(bottom - top) + "px;left:" + Math.round(tb.left - hr.left + host.scrollLeft + 8) + "px;width:" + Math.round(tb.width - 16) + 'px"></div>';
       })
       .join("");
-    if (!bandsWatch && window.ResizeObserver) {
-      bandsWatch = new ResizeObserver(() => requestAnimationFrame(drawBands));
-      bandsWatch.observe(table);
+    if (!table.__nshBandsWatch && window.ResizeObserver) {
+      table.__nshBandsWatch = new ResizeObserver(() => requestAnimationFrame(() => drawBands(table)));
+      table.__nshBandsWatch.observe(table);
     }
   }
   function stockFor(rows) {
@@ -663,7 +665,8 @@
       g.style.display = n ? "" : "none";
       g.querySelector(".nsh-group-count").textContent = n + (n === 1 ? " order" : " orders");
     });
-    if (!ROOT) requestAnimationFrame(drawBands);
+    const bandsFor = ROOT;
+    if (!bandsFor || bandsFor.tagName) requestAnimationFrame(() => drawBands(bandsFor));
   }
 
   // Easier reading (fine to remodel the page): orders grouped under
@@ -2371,6 +2374,7 @@
     LAYOUTS.forEach((l) => table.classList.toggle("nsh-view-" + l[0], l[0] === v && v !== "normal"));
     table.classList.toggle("nsh-dark-page", darkBehind(table));
     table.classList.add("nsh-helper"); // row lines and hover box (content.css)
+    requestAnimationFrame(() => drawBands(table));
   }
   function addHomeViewField(wrap, table) {
     const right = wrap.querySelector(".nsh-home-right");
