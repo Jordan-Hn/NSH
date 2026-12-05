@@ -284,9 +284,15 @@ tr.nsh-overdue-row > td, tr.nsh-overdue-row > td.uir-list-row-cell { background:
 .nsh-prog-note, .nsh-prog-none { color: #6f6f6f; }
 .nsh-stock-wait { color: #888; }
 /* Section headings in the grouped "Not Printed" list (like NetSuite's grey field-group bars) */
-tr.nsh-group-row > td { background: #dfe4eb !important; padding: 6px 15px !important; font: 600 13px "Open Sans", Helvetica, sans-serif; color: #333; border-top: 8px solid #fff; }
-tr.nsh-group-row .nsh-group-count { font-weight: 400; color: #666; margin-left: 6px; }
+/* Group headings: dark bar so they stand out from the grey row bands (5/12/2026). */
+tr.nsh-group-row > td { background: #3d4757 !important; padding: 7px 15px !important; font: 700 13.5px "Open Sans", Helvetica, sans-serif; color: #fff !important; border-top: 8px solid #fff; letter-spacing: .2px; }
+tr.nsh-group-row .nsh-group-count { font-weight: 400; color: #c9d1dc; margin-left: 8px; }
 .nsh-stock-cell { white-space: nowrap; }
+/* A mark before the stock word (5/12/2026); the cell's tint comes from stats.js (--nsh-cell-bg). */
+.nsh-stock-cell .nsh-stock-short::before { content: "\2715\00a0"; }
+.nsh-stock-cell .nsh-stock-uncommitted::before { content: "\25cf\00a0"; }
+.nsh-stock-cell .nsh-stock-ready::before { content: "\2713\00a0"; }
+.nsh-stock-cell .nsh-stock-check::before { content: "!\00a0"; }
 .nsh-stock-head, .nsh-stock-head .listheader, .nsh-checks-head, .nsh-checks-head .listheader, .nsh-progress-head, .nsh-progress-head .listheader { text-align: left !important; justify-content: flex-start !important; }
 /* Five Home tiles: the first (Pending Orders) spans the full width so the grid stays even. */
 .nsh-home-grid .nsh-home-tile:first-child:nth-last-child(odd) { grid-column: 1 / -1; }
@@ -308,7 +314,7 @@ tr.nsh-group-row .nsh-group-count { font-weight: 400; color: #666; margin-left: 
   #nsh-print-sheet h1 { font-size: 15pt; margin: 0 0 3pt; color: #333; }
   #nsh-print-sheet .nsh-print-head span { color: #666; }
   #nsh-print-sheet .nsh-print-filter { color: #555; font-size: 9.5pt; margin: 0 0 6pt; }
-  #nsh-print-sheet .nsh-print-summary { border-collapse: collapse; margin: 0 12pt 6pt 0; display: inline-table; }
+  #nsh-print-sheet .nsh-print-summary { border-collapse: collapse; margin: 0 0 6pt 0; display: inline-table; } /* one strip, no gaps between groups (5/12/2026) */
   #nsh-print-sheet .nsh-print-summary th { background: #e5e5e5; color: #666; font-weight: 400; font-size: 7.5pt; text-transform: uppercase; padding: 3pt 8pt; text-align: center; }
   #nsh-print-sheet .nsh-print-summary td { padding: 3pt 8pt; text-align: center; font-weight: 600; color: #255599; }
   #nsh-print-sheet .nsh-print-list { width: 100%; border-collapse: collapse; margin-top: 4pt; }
@@ -316,23 +322,31 @@ tr.nsh-group-row .nsh-group-count { font-weight: 400; color: #666; margin-left: 
   #nsh-print-sheet .nsh-print-list th { background: #e5e5e5; color: #666; font-weight: 400; font-size: 7.5pt; text-transform: uppercase; text-align: left; padding: 4pt 6pt; }
   #nsh-print-sheet .nsh-print-list td { padding: 3pt 6pt; border-bottom: 0.5pt solid #e3e3e3; vertical-align: top; }
   #nsh-print-sheet .nsh-print-list tr { page-break-inside: avoid; }
-  #nsh-print-sheet .nsh-print-group td { background: #dfe4eb; font-weight: 600; font-size: 9.5pt; padding: 4pt 6pt; border-top: 6pt solid #fff; }
+  #nsh-print-sheet .nsh-print-group td { background: #3d4757; color: #fff; font-weight: 600; font-size: 9.5pt; padding: 4pt 6pt; border-top: 6pt solid #fff; }
   #nsh-print-sheet .nsh-print-stripe td { background: #e8edf4; }
   #nsh-print-sheet .nsh-print-overdue td { background: #fbe3e3; }
   #nsh-print-sheet .nsh-print-stock-short { color: #b00020; font-weight: 600; }
   #nsh-print-sheet .nsh-print-stock-check { color: #8a5a00; font-weight: 600; }
   #nsh-print-sheet .nsh-print-stock-uncommitted { color: #1f5fa8; font-weight: 600; }
   #nsh-print-sheet .nsh-print-stock-ready { color: #1b7f3b; }
+  #nsh-print-sheet td.nsh-print-stock-short, #nsh-print-sheet .nsh-print-field.nsh-print-stock-short { background: #fcebed; }
+  #nsh-print-sheet td.nsh-print-stock-check, #nsh-print-sheet .nsh-print-field.nsh-print-stock-check { background: #fdf3e0; }
+  #nsh-print-sheet td.nsh-print-stock-uncommitted, #nsh-print-sheet .nsh-print-field.nsh-print-stock-uncommitted { background: #eaf1fb; }
+  #nsh-print-sheet td.nsh-print-stock-ready, #nsh-print-sheet .nsh-print-field.nsh-print-stock-ready { background: #ecf7ef; }
   #nsh-print-sheet .nsh-ps-line { color: #222; font-weight: 400; }
   #nsh-print-sheet .nsh-ps-line b { font-weight: 700; }
   /* Tiles view prints as cards (v0.19.6) */
-  #nsh-print-sheet .nsh-print-cardgroup { background: #dfe4eb; font-weight: 600; font-size: 9.5pt; padding: 4pt 6pt; margin: 8pt 0 5pt; break-after: avoid; }
-  #nsh-print-sheet .nsh-print-cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5pt; }
-  #nsh-print-sheet .nsh-print-card { border: 0.75pt solid #c9d1dc; border-radius: 3pt; padding: 4pt 6pt; break-inside: avoid; page-break-inside: avoid; background: #fff; }
+  #nsh-print-sheet .nsh-print-cardgroup { background: #3d4757; color: #fff; font-weight: 600; font-size: 9.5pt; padding: 4pt 6pt; margin: 8pt 0 5pt; break-after: avoid; }
+  #nsh-print-sheet .nsh-print-cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5pt; align-items: start; background: #d3dae4; border: 0.75pt solid #b9c3d0; border-radius: 4pt; padding: 4pt; margin-bottom: 8pt; break-inside: avoid; page-break-inside: avoid; }
+  #nsh-print-sheet .nsh-print-card { border: 0.75pt solid #4f5b6b; border-radius: 3pt; padding: 4pt 6pt; break-inside: avoid; page-break-inside: avoid; background: #fff; display: flex; flex-direction: column; overflow: hidden; }
   #nsh-print-sheet .nsh-print-card.nsh-print-overdue { background: #fbe3e3; }
   #nsh-print-sheet .nsh-print-cardtop { display: flex; gap: 14pt; font-weight: 600; font-size: 9.5pt; }
   #nsh-print-sheet .nsh-print-field { margin: 0 0 3pt; }
-  #nsh-print-sheet .nsh-print-field > span { display: block; color: #6f6f6f; font-weight: 400; font-size: 6.5pt; text-transform: uppercase; }
+  /* Stock (5/12/2026): at the bottom of the card, tint only as tall as the text, like the page's tiles. */
+  #nsh-print-sheet .nsh-print-card .nsh-print-field[class*="nsh-print-stock-"] { order: 1; margin: auto -6pt -4pt; padding: 5pt 6pt 4pt; }
+  #nsh-print-sheet .nsh-print-field[class*="nsh-print-stock-"] > span:first-child { font-weight: 700 !important; color: #333 !important; }
+  /* Only the first span is the field's name; the stock word (.nsh-ps-state) is a span too. */
+  #nsh-print-sheet .nsh-print-field > span:first-child { display: block; color: #6f6f6f; font-weight: 400; font-size: 6.5pt; text-transform: uppercase; }
 }
 /* Pending Orders Summary in NetSuite's Filters box (v0.18.7) */
 #nsh-stats-panel.nsh-stats-box { margin: 8px 0 12px; }
@@ -354,15 +368,63 @@ table.nsh-view-large .nsh-stock-all { display: block; color: #303030; font-weigh
 table.nsh-view-tiles, table.nsh-view-tiles > tbody { display: block !important; width: 100% !important; }
 /* Tiles keep 16 px from the page edges (3/12/2026); the section bars still run full width. */
 table.nsh-view-tiles > tbody { display: grid !important; grid-template-columns: repeat(auto-fill, minmax(340px, 1fr)); gap: 10px; padding: 8px 16px 12px; box-sizing: border-box; }
+/* Tiles keep their own height (5/12/2026, option C): a long stock list no longer
+   stretches the whole row; the tiles sit on a soft grey band so the gaps under short ones look
+   like part of the page, not holes. */
+table.nsh-view-tiles > tbody { align-items: start; background: #e6eaf0; }
+/* Pending/Online: one grey band per row of tiles instead (stats.js drawBands), more room between rows. */
+#div__body.nsh-view-tiles { position: relative; z-index: 1; background: transparent !important; }
+#div__body.nsh-view-tiles > tbody { background: transparent; row-gap: 30px; padding-top: 16px; }
+#nsh-row-bands { position: absolute; left: 0; top: 0; width: 0; height: 0; z-index: 0; pointer-events: none; }
+/* Bands (5/12/2026, "more obvious"): a clear mid grey with a darker edge, on white, 14px apart. */
+#nsh-row-bands > div { position: absolute; background: #d3dae4; border: 1px solid #b9c3d0; border-radius: 6px; box-sizing: border-box; }
+.nsh-bands-host { background-color: #fff !important; }
+/* Long stock lists: the first few lines, then "+N more" (stats.js STOCK_SHOW). Only tiles fold. */
+.nsh-stock-more { display: none; }
+table.nsh-view-tiles .nsh-stock-cell:not(.nsh-stock-open) .nsh-stock-extra { display: none; }
+table.nsh-view-tiles .nsh-stock-more { display: inline-block; margin-top: 3px; font-weight: 600; color: #1f4a85 !important; }
+/* Code style, long lists: two columns, each as wide as the longest line (stats.js stockAllOpen),
+   so a line never runs into the next column; too narrow = one column. */
+/* Divider line between the two columns (5/12/2026). */
+table.nsh-view-tiles .nsh-stock-cols { column-count: 2; column-width: var(--nsh-col-w, 160px); column-gap: 21px; column-rule: 1px solid rgba(60, 70, 85, 0.28); }
+table.nsh-view-tiles .nsh-stock-cols .nsh-stock-line { white-space: nowrap; break-inside: avoid; }
+/* Enlarge one tile (stats.js zoomTile). */
+.nsh-tile-zoom { display: none; }
+table.nsh-view-tiles .nsh-tile-zoom { display: inline-block; margin-left: 8px; padding: 0 4px; border: 1px solid #a9b4c2; border-radius: 3px; color: #1f4a85 !important; font-size: 12px; line-height: 16px; text-decoration: none !important; }
+table.nsh-view-tiles .nsh-tile-zoom:hover { background: #e3eeff; border-color: #3d8bff; }
+#nsh-tile-zoom { position: fixed; inset: 0; z-index: 100000; background: rgba(20, 30, 45, 0.45); display: flex; align-items: center; justify-content: center; }
+#nsh-tile-zoom .nsh-zoom-box { width: min(760px, 92vw); max-height: 92vh; display: flex; flex-direction: column; }
+#nsh-tile-zoom .nsh-zoom-bar { display: flex; justify-content: flex-end; padding-bottom: 8px; flex: none; }
+#nsh-tile-zoom .nsh-zoom-scroll { overflow-y: auto; overflow-x: hidden; min-height: 0; padding: 2px; }
+#nsh-tile-zoom table.nsh-zoom-table { display: block !important; width: 100% !important; zoom: 1.35; background: transparent !important; }
+#nsh-tile-zoom table.nsh-zoom-table > tbody { display: block !important; padding: 0 !important; background: transparent !important; }
+#nsh-tile-zoom table.nsh-zoom-table tr.uir-list-row-tr { box-shadow: 0 8px 30px rgba(0, 0, 0, 0.35) !important; opacity: 1 !important; }
+#nsh-tile-zoom .nsh-stock-cols { column-count: 2; }
+#nsh-tile-zoom .nsh-tile-zoom { display: none !important; }
+#nsh-tile-zoom .nsh-zoom-close { display: block; width: 30px; height: 30px; line-height: 28px !important; border-radius: 50%; background: #fff; border: 1px solid #4f5b6b; color: #333 !important; font: 600 14px/26px "Open Sans", Helvetica, sans-serif; text-align: center; text-decoration: none !important; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.25); }
 table.nsh-view-tiles tr.uir-list-headerrow { display: none !important; }
 table.nsh-view-tiles tr.nsh-group-row { display: block; grid-column: 1 / -1; margin: 4px -16px 0; }
 table.nsh-view-tiles tr.nsh-group-row > td { display: block; }
 table.nsh-view-tiles tr.uir-list-row-tr {
-  display: grid; grid-template-columns: 1fr 1fr auto; align-content: start;
-  grid-template-areas: "doc date edit" "name name name" "status dept amount" "memo memo memo" "stock stock stock";
-  border: 1px solid #dfe4eb; border-radius: 4px; overflow: hidden; background: var(--nsh-tile-bg, #fff);
+  display: grid; grid-template-columns: 1fr 1fr auto; grid-template-rows: auto;
+  grid-template-areas: "doc date edit" "name name name" "status dept amount" "memo memo memo";
+  /* Clearer edges (5/12/2026): a darker border and a soft shadow so each tile stands apart. */
+  border: 1px solid #4f5b6b; border-radius: 4px; overflow: hidden; background: var(--nsh-tile-bg, #fff);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.18);
 }
-table.nsh-view-tiles tr.uir-list-row-tr:hover { border-color: #b5bfcc; }
+/* Hover (5/12/2026): a soft blue edge with a faint ring and glow (subtle on purpose), outside the edge so nothing moves.
+   (Fading the other tiles was tried and dropped: slow and clunky.) */
+table.nsh-view-tiles tr.uir-list-row-tr:hover { border-color: #3d8bff; box-shadow: 0 0 0 1px rgba(0, 106, 255, 0.35), 0 2px 8px rgba(0, 106, 255, 0.12); }
+/* Normal and Large rows (5/12/2026, option Rows 1): a grey line under each row, and a thin soft-blue box
+   around the row under the mouse (subtle on purpose). Drawn as inset shadows: the cells' borders are set inline. */
+table.nsh-helper:not(.nsh-view-tiles) tr.uir-list-row-tr > td { box-shadow: inset 0 -1px 0 #8794a6; }
+table.nsh-helper:not(.nsh-view-tiles) tr.uir-list-row-tr:hover > td { box-shadow: inset 0 1px 0 rgba(0, 106, 255, 0.45), inset 0 -1px 0 rgba(0, 106, 255, 0.45); }
+table.nsh-helper:not(.nsh-view-tiles) tr.uir-list-row-tr:hover > td:first-child { box-shadow: inset 0 1px 0 rgba(0, 106, 255, 0.45), inset 0 -1px 0 rgba(0, 106, 255, 0.45), inset 1px 0 0 rgba(0, 106, 255, 0.45); }
+table.nsh-helper:not(.nsh-view-tiles) tr.uir-list-row-tr:hover > td:last-child { box-shadow: inset 0 1px 0 rgba(0, 106, 255, 0.45), inset 0 -1px 0 rgba(0, 106, 255, 0.45), inset -1px 0 0 rgba(0, 106, 255, 0.45); }
+table.nsh-helper.nsh-dark-page:not(.nsh-view-tiles) tr.uir-list-row-tr > td { box-shadow: inset 0 -1px 0 #6b7686; }
+/* Dark page behind the tiles (stats.js darkBehind): a light edge instead. */
+table.nsh-view-tiles.nsh-dark-page tr.uir-list-row-tr { border-color: #e8ecf1; box-shadow: none; }
+table.nsh-view-tiles.nsh-dark-page tr.uir-list-row-tr:hover { border-color: #8ab8ff; box-shadow: 0 0 0 1px rgba(138, 184, 255, 0.35), 0 2px 8px rgba(138, 184, 255, 0.12); }
 table.nsh-view-tiles tr.uir-list-row-tr > td { display: block; width: auto !important; height: auto !important; padding: 5px 12px !important; white-space: normal !important; text-align: left !important; font-size: 13px !important; line-height: 1.35 !important; }
 table.nsh-view-tiles tr.uir-list-row-tr > td[data-blank] { display: none; }
 table.nsh-view-tiles tr.uir-list-row-tr > td[data-area=""], table.nsh-view-tiles tr.uir-list-row-tr > td:not([data-area]) { grid-column: 1 / -1; }
@@ -375,7 +437,10 @@ table.nsh-view-tiles tr.uir-list-row-tr > td[data-area="status"] { grid-area: st
 table.nsh-view-tiles tr.uir-list-row-tr > td[data-area="dept"] { grid-area: dept; }
 table.nsh-view-tiles tr.uir-list-row-tr > td[data-area="amount"] { grid-area: amount; text-align: right !important; }
 table.nsh-view-tiles tr.uir-list-row-tr > td[data-area="memo"] { grid-area: memo; }
-table.nsh-view-tiles tr.uir-list-row-tr > td[data-area="stock"] { grid-area: stock; padding-bottom: 9px !important; }
+/* Stock always last on the tile, under any extra fields (5/12/2026: on Online it sat in the middle). */
+table.nsh-view-tiles tr.uir-list-row-tr > td[data-area="stock"] { grid-area: auto; grid-column: 1 / -1; order: 99; padding-top: 9px !important; padding-bottom: 9px !important; }
+table.nsh-view-tiles tr.uir-list-row-tr > td.nsh-stock-cell[data-label]::before { font-weight: 700; color: #333; }
+table.nsh-view-tiles tr.uir-list-row-tr > td.nsh-stock-cell { box-shadow: inset 0 2px 0 var(--nsh-stock-line, transparent); }
 table.nsh-view-tiles .nsh-stock-brief { display: none; }
 table.nsh-view-tiles .nsh-stock-all { display: block; color: #303030; font-weight: 400; font-size: 12px; margin-top: 2px; }
 /* Stock details box (v0.19.3): hover shows it, click keeps it open. */
@@ -392,6 +457,8 @@ td.nsh-stock-pop-cell { position: relative; overflow: visible !important; }
 .nsh-stats-table a.nsh-stat.nsh-stat-bad:hover { background: #f6cdcd; }
 .nsh-stats-table a.nsh-stat.nsh-stat-on { background: #1f4a85; color: #fff !important; }
 .nsh-stats-table a.nsh-stat.nsh-stat-bad.nsh-stat-on { background: #9b111e; color: #fff !important; }
+/* Second click = hidden (5/12/2026): grey and struck through. */
+.nsh-stats-table a.nsh-stat.nsh-stat-off, .nsh-home-summary a.nsh-stat.nsh-stat-off { background: #e6e6e6; color: #777 !important; text-decoration: line-through !important; }
 /* Tiles: no stripes, plain white cards (overdue light red), v0.19.14 */
 table.nsh-view-tiles tr.uir-list-row-tr > td { --nsh-cell-bg: var(--nsh-tile-bg, #fff); border-color: transparent !important; }
 
@@ -448,3 +515,18 @@ select.nsh-ship-method:focus { outline: 2px solid #607799; outline-offset: 1px; 
 .nsh-th-all input { margin: 0; }
 /* The online orders search's Total row has no place among the tiles (4/12/2026). */
 table.nsh-view-tiles tr#totalRow { display: none !important; }
+
+/* The helper's own filter fields in one row at the top of the Filters box (5/12/2026). */
+#nsh-filter-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 30px; padding: 2px 0 12px; margin-bottom: 10px; border-bottom: 1px solid #e3e6ea; width: 100%; }
+#nsh-filter-row > .uir-field-wrapper { margin: 0 !important; float: none !important; }
+#nsh-filter-row.nsh-filter-row-only { border-bottom: 0; margin-bottom: 0; padding-bottom: 2px; }
+/* NetSuite's own filter fields under that row: top-aligned in a wrapping line, not hanging off
+   the tall Status list (5/12/2026). */
+.uir-filters-body:has(> #nsh-filter-row) { display: flex; flex-wrap: wrap; align-items: flex-start; column-gap: 30px; row-gap: 6px; }
+.uir-filters-body:has(> #nsh-filter-row) > #nsh-filter-row { flex: 0 0 100%; }
+.uir-filters-body:has(> #nsh-filter-row) > .uir-field-wrapper { margin-left: 0 !important; float: none !important; vertical-align: top; }
+
+/* Large rows (5/12/2026): a stock line no longer splits the code from its numbers. Code style keeps
+   each line on one line; longer names wrap with the rest indented under the item. */
+table.nsh-view-large .nsh-stock-codes .nsh-stock-line { white-space: nowrap; }
+table.nsh-view-large .nsh-stock-all:not(.nsh-stock-codes) .nsh-stock-line { padding-left: 1.2em; text-indent: -1.2em; }

@@ -24,7 +24,6 @@
 
 (function () {
   "use strict";
-  // Off switch (27/11/2026): when NetSuite Helper is turned off, leave the page alone.
   try {
     if (localStorage.getItem("nshOff") === "1") return;
   } catch (e) {}
@@ -46,7 +45,11 @@
   const ON_RECORD = /\/app\/accounting\/transactions\/(salesord|trnfrord)\.nl$/i.test(location.pathname) && !/[?&]e=T/.test(location.search);
   // Also on the Item Fulfillment search page, for Bulk Open's Copy Tracker Rows (2/12/2026).
   const ON_BULKOPEN = /\/app\/common\/search\/search\.nl$/i.test(location.pathname) && /Transaction_TYPE=ItemShip/i.test(location.search);
-  if (!/[?&]searchid=146970(&|$)/.test(location.search) && !ON_RECORD && !ON_BULKOPEN && !window.__nshOrdersTest) return;
+  // Every order list page the helper dresses lends it (5/12/2026: the Online Orders searches and
+  // the extra saved searches in Settings had no Excel page export, tracker export or copy rows).
+  const LIST_IDS = ["146970", "146261", "202745"].concat((setting("searchPages", []) || []).map((x) => String((x && x.id) || "").replace(/\D/g, "")).filter(Boolean));
+  const ON_LIST = LIST_IDS.some((id) => new RegExp("[?&]searchid=" + id + "(&|$)").test(location.search));
+  if (!ON_LIST && !ON_RECORD && !ON_BULKOPEN && !window.__nshOrdersTest) return;
 
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
   const col = (n, j) => new window.nlobjSearchColumn(n, j || null);
@@ -581,17 +584,19 @@
   // white/grey striped rows, light red overdue rows, stock in red / amber / green.
   // spec = { title, subtitle, summary: [[[label, value]...]...], header: [...], widths: [...],
   //          groups: [{ title, rows: [{ cells: [...], overdue, stock, stockDetail }] }] }
-  const PAGE_FILLS = { white: 6, stripe: 4, overdue: 5 };
-  const PAGE_KINDS = ["text", "date", "number", "short", "ready", "check"];
+  // Stock cells take the page's faint stock tint (5/12/2026), whatever the row's colour.
+  const PAGE_FILLS = { white: 6, stripe: 4, overdue: 5, "tint-short": 7, "tint-check": 8, "tint-uncommitted": 9, "tint-ready": 10 };
+  const PAGE_BGS = Object.keys(PAGE_FILLS);
+  const PAGE_KINDS = ["text", "date", "number", "short", "ready", "check", "wrap"];
   // cellXfs: 0 default, 1 title, 2 subtitle, 3 header, 4 section bar, 5 summary label,
   // 6 summary value, then 7.. = background x kind.
-  const pageStyle = (bg, kind) => 7 + ["white", "stripe", "overdue"].indexOf(bg) * PAGE_KINDS.length + PAGE_KINDS.indexOf(kind);
+  const pageStyle = (bg, kind) => 7 + PAGE_BGS.indexOf(bg) * PAGE_KINDS.length + PAGE_KINDS.indexOf(kind);
   function pageStylesXml() {
     const thin = '<border><left/><right/><top/><bottom style="thin"><color rgb="FFE3E3E3"/></bottom><diagonal/></border>';
-    const x = (numFmt, font, fill, border, align) =>
-      '<xf numFmtId="' + numFmt + '" fontId="' + font + '" fillId="' + fill + '" borderId="' + border + '" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="center"' + (align ? ' horizontal="' + align + '"' : "") + "/></xf>";
+    const x = (numFmt, font, fill, border, align, wrap) =>
+      '<xf numFmtId="' + numFmt + '" fontId="' + font + '" fillId="' + fill + '" borderId="' + border + '" xfId="0" applyNumberFormat="1" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment vertical="' + (wrap ? "top" : "center") + '"' + (align ? ' horizontal="' + align + '"' : "") + (wrap ? ' wrapText="1"' : "") + "/></xf>";
     const cells = [];
-    ["white", "stripe", "overdue"].forEach((bg) => {
+    PAGE_BGS.forEach((bg) => {
       const fill = PAGE_FILLS[bg];
       cells.push(x(0, 5, fill, 1)); // text
       cells.push(x(164, 5, fill, 1, "left")); // date
@@ -599,6 +604,7 @@
       cells.push(x(0, 6, fill, 1)); // stock short
       cells.push(x(0, 7, fill, 1)); // stock ready
       cells.push(x(0, 8, fill, 1)); // stock check
+      cells.push(x(0, 5, fill, 1, null, true)); // stock list, one item per line
     });
     return (
       '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
@@ -608,15 +614,15 @@
       '<font><b/><sz val="15"/><color rgb="FF333333"/><name val="Calibri"/><family val="2"/></font>' + // 1 title
       '<font><sz val="10"/><color rgb="FF666666"/><name val="Calibri"/><family val="2"/></font>' + // 2 subtitle
       '<font><sz val="9"/><color rgb="FF666666"/><name val="Calibri"/><family val="2"/></font>' + // 3 header / summary label
-      '<font><b/><sz val="11"/><color rgb="FF333333"/><name val="Calibri"/><family val="2"/></font>' + // 4 section bar
+      '<font><b/><sz val="11"/><color rgb="FFFFFFFF"/><name val="Calibri"/><family val="2"/></font>' + // 4 section bar (white on dark, 5/12/2026)
       '<font><sz val="10"/><color rgb="FF333333"/><name val="Calibri"/><family val="2"/></font>' + // 5 cell
       '<font><b/><sz val="10"/><color rgb="FFB00020"/><name val="Calibri"/><family val="2"/></font>' + // 6 short
       '<font><sz val="10"/><color rgb="FF1B7F3B"/><name val="Calibri"/><family val="2"/></font>' + // 7 ready
       '<font><b/><sz val="10"/><color rgb="FF8A5A00"/><name val="Calibri"/><family val="2"/></font>' + // 8 check
       '<font><b/><sz val="12"/><color rgb="FF255599"/><name val="Calibri"/><family val="2"/></font>' + // 9 summary value
       "</fonts>" +
-      '<fills count="7"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>' +
-      ["FFE5E5E5", "FFDFE4EB", "FFE8EDF4", "FFFBE3E3", "FFFFFFFF"].map((c) => '<fill><patternFill patternType="solid"><fgColor rgb="' + c + '"/><bgColor indexed="64"/></patternFill></fill>').join("") +
+      '<fills count="11"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill>' +
+      ["FFE5E5E5", "FF3D4757", "FFE8EDF4", "FFFBE3E3", "FFFFFFFF", "FFFCEBED", "FFFDF3E0", "FFEAF1FB", "FFECF7EF"].map((c) => '<fill><patternFill patternType="solid"><fgColor rgb="' + c + '"/><bgColor indexed="64"/></patternFill></fill>').join("") +
       "</fills>" +
       '<borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border>' + thin + "</borders>" +
       '<cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs>' +
@@ -640,11 +646,12 @@
     const run = (text, bold, colour) =>
       '<r><rPr><rFont val="Calibri"/><family val="2"/>' + (bold ? "<b/>" : "") + '<color rgb="' + colour + '"/><sz val="10"/></rPr><t xml:space="preserve">' + xml(text) + "</t></r>";
     const richStock = (ref, s, d) => {
-      const word = { short: ["Short: ", "FFB00020"], uncommitted: ["Not committed: ", "FF1F5FA8"] }[d.stock] || ["Check: ", "FF8A5A00"];
+      const word = { short: ["\u2715 Short: ", "FFB00020"], uncommitted: ["\u25cf Not committed: ", "FF1F5FA8"] }[d.stock] || ["! Check: ", "FF8A5A00"];
       const runs = [run(word[0], true, word[1])];
-      d.stockDetail.split("\n").forEach((l, k) => {
+      // One item per line in the cell (5/12/2026: all on one line ran far past the column).
+      d.stockDetail.split("\n").forEach((l) => {
         const i = l.lastIndexOf(": ");
-        if (k) runs.push(run("; ", false, "FF333333"));
+        runs.push(run("\n", false, "FF333333"));
         if (i > 0) runs.push(run(l.slice(0, i), true, "FF333333"), run(": " + l.slice(i + 2), false, "FF333333"));
         else runs.push(run(l, false, "FF333333"));
       });
@@ -658,7 +665,11 @@
     merges.push("A" + r + ":" + last + r);
     r += 2;
     // Summary: each table as a label row and a value row, side by side from column A.
-    (spec.summary || []).forEach((pairs) => {
+    // One strip like the page (5/12/2026: each group had its own rows), as wide as the table.
+    const flat = (spec.summary || []).flat();
+    const strips = [];
+    for (let i = 0; i < flat.length; i += Math.max(n, 1)) strips.push(flat.slice(i, i + Math.max(n, 1)));
+    strips.forEach((pairs) => {
       if (!pairs.length) return;
       row(pairs.map((p, c) => str(colName(c) + r, 5, p[0])));
       r++;
@@ -682,18 +693,50 @@
         row(
           d.cells.map((v, c) => {
             const ref = colName(c) + r;
-            if (c === stockCol && d.stockDetail && d.stock !== "ready") return richStock(ref, pageStyle(bg, "text"), d);
-            if (c === stockCol) return str(ref, pageStyle(bg, d.stock === "ready" ? "ready" : "text"), v);
+            const sbg = PAGE_FILLS["tint-" + d.stock] ? "tint-" + d.stock : bg;
+            if (c === stockCol && d.stockDetail && d.stock !== "ready") return richStock(ref, pageStyle(sbg, "wrap"), d);
+            if (c === stockCol) return str(ref, pageStyle(sbg, d.stock === "ready" ? "ready" : "text"), (d.stock === "ready" && v ? "\u2713 " : "") + v);
             if (c === dateCol && excelDate(v) != null) return '<c r="' + ref + '" s="' + pageStyle(bg, "date") + '"><v>' + excelDate(v) + "</v></c>";
             const num = String(v).replace(/,/g, "");
             if (c === numCol && /^-?\d+(\.\d+)?$/.test(num)) return '<c r="' + ref + '" s="' + pageStyle(bg, "number") + '"><v>' + Number(num) + "</v></c>";
             return str(ref, pageStyle(bg, "text"), v);
-          })
+          }),
+          // Tall enough for every stock line (the heading plus one line per item).
+          stockCol >= 0 && d.stockDetail && d.stock !== "ready" ? Math.max(15, (d.stockDetail.split("\n").length + 1) * 13 + 3) : 0
         );
         r++;
       });
     });
-    const widths = spec.widths.map((w, c) => (c === stockCol ? Math.max(w, 40) : w));
+    // Each column as wide as its longest cell (5/12/2026: widths came from the screen's columns,
+    // so text was cut off or ran on). Measured with the sheet's font where the browser can.
+    const measure = (text, bold, pt) => {
+      try {
+        const ctx = (measure.ctx = measure.ctx || document.createElement("canvas").getContext("2d"));
+        ctx.font = (bold ? "bold " : "") + (pt * 96) / 72 + "px Calibri, Arial, sans-serif";
+        return ctx.measureText(String(text)).width;
+      } catch (e) {
+        return String(text).length * (bold ? 7.5 : 6.6);
+      }
+    };
+    const fit = (px) => Math.ceil(((px + 14) / 7) * 10) / 10;
+    const widths = spec.header.map((h, c) => {
+      let px = measure(String(h).toUpperCase(), false, 9) + 6;
+      // The summary strip's labels sit in these columns too.
+      flat.forEach((p, i) => i % Math.max(n, 1) === c && (px = Math.max(px, measure(String(p[0]).toUpperCase(), false, 9) + 6)));
+      spec.groups.forEach((g) =>
+        g.rows.forEach((d) => {
+          const v = d.cells[c];
+          if (c === stockCol && d.stockDetail && d.stock !== "ready") {
+            px = Math.max(px, measure("✕ Not committed: ", true, 10));
+            d.stockDetail.split("\n").forEach((l) => {
+              const i = l.lastIndexOf(": ");
+              px = Math.max(px, i > 0 ? measure(l.slice(0, i), true, 10) + measure(l.slice(i), false, 10) : measure(l, false, 10));
+            });
+          } else if (v != null && v !== "") px = Math.max(px, measure(c === dateCol ? "00/00/0000" : v, false, 10));
+        })
+      );
+      return Math.max(6, Math.min(c === stockCol ? 120 : 80, fit(px)));
+    });
     const sheet =
       '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">' +
       '<sheetViews><sheetView workbookViewId="0" showGridLines="0"><pane ySplit="' + headerRow + '" topLeftCell="A' + (headerRow + 1) + '" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews>' +
@@ -703,7 +746,9 @@
       '<mergeCells count="' + merges.length + '">' + merges.map((m) => '<mergeCell ref="' + m + '"/>').join("") + "</mergeCells>" +
       '<pageSetup orientation="landscape" fitToWidth="1" fitToHeight="0"/>' +
       "</worksheet>";
-    return excelFiles([{ name: "Pending Orders", xml: sheet }], pageStylesXml());
+    // Sheet tab named after the page (5/12/2026); Excel allows 31 characters and no : \ / ? * [ ].
+    const tab = String(spec.title || "Orders").replace(/[:\\/?*\[\]]/g, " ").slice(0, 31).trim() || "Orders";
+    return excelFiles([{ name: tab, xml: sheet }], pageStylesXml());
   }
   // Workbook from ready-made sheet XML (shared by both Excel versions' zips).
   function excelFiles(sheets, stylesXml) {

@@ -133,7 +133,7 @@
   #stamps .clash { color: #a15c00; font-size: 11px; margin-top: 4px; white-space: normal; }
 </style>
 </head>
-<body>
+<body style="visibility:hidden">
 <header><span class="logo">NetSuite Helper</span><span class="sub">Settings</span></header>
 <div class="layout">
 <nav>
@@ -200,6 +200,10 @@
       <div class="ctl"><select id="waveGuessMonths" data-key="waveGuessMonths" data-num="1"><option value="3">3 months</option><option value="6">6 months</option><option value="12">12 months</option><option value="24">24 months</option></select></div></div>
     <div class="set"><div class="txt"><label for="waveGuessMin">Past orders needed</label><p>Fewer than this with one courier, and the code stays as the state.</p></div>
       <div class="ctl"><select id="waveGuessMin" data-key="waveGuessMin" data-num="1"><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="5">5</option></select></div></div>
+    <div class="set"><div class="txt"><label for="waveGuessRecent">Recent orders count more</label><p>How fast older shipments count for less. Their weight halves every this long.</p></div>
+      <div class="ctl"><select id="waveGuessRecent" data-key="waveGuessRecent" data-num="1"><option value="0">Off, all the same</option><option value="30">1 month</option><option value="90">3 months</option><option value="180">6 months</option></select></div></div>
+    <div class="set"><div class="txt"><label for="waveGuessPlace">Same postcode first</label><p>When the customer has enough past orders to this order's postcode, only those count.</p></div>
+      <div class="ctl"><input type="checkbox" class="sw" id="waveGuessPlace" data-key="waveGuessPlace"></div></div>
     <div class="set"><div class="txt"><label for="delFormat">Delivery date format</label><p>How the delivery date stamp is written.</p></div>
       <div class="ctl"><select id="delFormat" data-key="delFormat"><option value="d/m">2/12</option><option value="dd/mm">02/12</option><option value="d/m/yy">2/12/26</option></select></div></div>
     <div class="set block"><div class="txt"><label>Stamps on the tickets</label><p>Click a spot on the ticket to see its stamps. If two stamps share a spot, the higher one in the list wins.</p></div>
@@ -232,16 +236,18 @@
     <p class="intro">The Pending Orders and Online Orders pages, and their lists on the Home page.</p>
     <div class="set"><div class="txt"><label for="pendingView">Pending Orders: layout</label><p>Normal rows, large rows with the full stock list, or tiles.</p></div>
       <div class="ctl"><select id="pendingView" data-key="pendingView"><option value="normal">Normal</option><option value="large">Large rows</option><option value="tiles">Tiles</option></select></div></div>
+    <div class="set"><div class="txt"><label for="onlineView">Online Orders: layout</label><p>Normal rows, large rows with the full stock list, or tiles.</p></div>
+      <div class="ctl"><select id="onlineView" data-key="onlineView"><option value="normal">Normal</option><option value="large">Large rows</option><option value="tiles">Tiles</option></select></div></div>
     <div class="set"><div class="txt"><label for="stockLabel">Stock items show as</label><p>How items are named in the Stock column.</p></div>
       <div class="ctl"><select id="stockLabel" data-key="stockLabel"><option value="both">Code + name</option><option value="code">Code</option><option value="name">Name</option></select></div></div>
+    <div class="set"><div class="txt"><label for="memoTags">Memo words to count</label><p>Each word gets a count in the summary. Click it to show only those orders. Separate words with commas, e.g. MULTIDROP, SAMPLE.</p></div>
+      <div class="ctl"><input type="text" class="wide-text" id="memoTags" data-key="memoTags" placeholder="MULTIDROP"></div></div>
     <div class="set"><div class="txt"><label for="overdueGrace">When an order counts as overdue</label><p>Based on its ship date.</p></div>
       <div class="ctl"><select id="overdueGrace" data-key="overdueGrace" data-num="1"><option value="0">Ship date before today</option><option value="1">More than 1 day ago</option><option value="2">More than 2 days ago</option></select></div></div>
     <div class="set"><div class="txt"><label for="tomorrowSection">Tomorrow section</label><p>Off: tomorrow's orders go under Later, or Next few days.</p></div>
       <div class="ctl"><input type="checkbox" class="sw" id="tomorrowSection" data-key="tomorrowSection"></div></div>
     <div class="set"><div class="txt"><label for="soonDays">Next few days section</label><p>A section for orders shipping soon, after Tomorrow when that's on.</p></div>
       <div class="ctl"><select id="soonDays" data-key="soonDays" data-num="1"><option value="0">None</option><option value="2">Next 2 days</option><option value="3">Next 3 days</option><option value="5">Next 5 days</option><option value="7">Next 7 days</option></select></div></div>
-    <div class="set"><div class="txt"><label for="samplesSection">Samples section</label><p>Samples orders (Marketing, HR) in their own section, never overdue.</p></div>
-      <div class="ctl"><input type="checkbox" class="sw" id="samplesSection" data-key="samplesSection"></div></div>
     <div class="set"><div class="txt"><label>Row colours</label><p>The stripe on every second row, and overdue rows.</p></div>
       <div class="ctl"><label class="colour">Stripe <input type="color" data-key="stripeColour"></label><label class="colour">Overdue <input type="color" data-key="overdueColour"></label></div></div>
   </section>
@@ -317,6 +323,7 @@
     <div class="set"><div class="ctl">
       <button type="button" id="export">Export settings</button>
       <button type="button" id="import">Import settings</button>
+      <button type="button" id="reset-all">Reset everything to default</button>
       <input type="file" id="import-file" accept=".json,application/json" hidden>
       <span class="hint" id="import-status"></span></div></div>
   </section>

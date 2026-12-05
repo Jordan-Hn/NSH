@@ -3,10 +3,10 @@
 //
 // Runs in the page's own world (needs nlapiSearchRecord). Adds:
 //   - a summary panel: how many orders are overdue / ship today / tomorrow /
-//     later, Samples orders, by department, and how many are short of stock;
+//     later, Samples orders (a count only, they sit in the date sections), by department,
+//     and how many are short of stock;
 //     click a count to show only those rows.
-//   - overdue rows highlighted (ship date before today; Samples orders aren't
-//     counted as overdue, they wait on purpose).
+//   - overdue rows highlighted (ship date before today).
 //   - a STOCK column: Ready, or Short with the items, worked out like this
 //     (checked against NetSuite's own Back Ordered column, 24/11/2026):
 //       not committed yet = ordered - committed - already fulfilled, per stock line
@@ -19,7 +19,6 @@
 
 (function () {
   "use strict";
-  // Off switch (27/11/2026): when NetSuite Helper is turned off, leave the page alone.
   try {
     if (localStorage.getItem("nshOff") === "1") return;
   } catch (e) {}
@@ -42,13 +41,13 @@
     {
       id: "status", style: "pending", tool: "pending", searchIds: ["146970"], title: "Pending Orders", file: "Sales-Order-Status",
       keys: { view: "nshPendingView", layout: "nshPendingLayout", home: "nshHomePendingView", homeLayout: "nshHomeLayout" },
-      stockAfter: ["AMOUNT"], facts: false, syncSettings: true,
+      stockAfter: ["AMOUNT"], facts: false, syncSettings: "pendingView",
     },
     {
       // "Online - Non-Shopify Sales Orders Pending" (146261) and the copy with Commit Confirmed (202745).
       id: "online", style: "online", tool: "online", searchIds: ["202745", "146261"], title: "Online Orders", file: "Online-Orders",
       keys: { view: "nshOnlineView", layout: "nshOnlineLayout", home: "nshHomeOnlineView", homeLayout: "nshHomeOnlineLayout" },
-      stockAfter: ["AMT INCL. GST", "AMOUNT"], facts: true, syncSettings: false,
+      stockAfter: ["AMT INCL. GST", "AMOUNT"], facts: true, syncSettings: "onlineView",
     },
   ];
   // More saved searches dressed the same way (Settings, 4/12/2026): each copies the Pending or
@@ -109,10 +108,11 @@
     const iDate = at("SHIP DATE");
     const iName = at("NAME");
     const iDept = at("DEPARTMENT");
+    const iMemo = at("MEMO");
     // Not the search's Total row (4/12/2026: the online orders search has one).
     return [...resultsTable().querySelectorAll("tr.uir-list-row-tr")].filter((tr) => tr.id !== "totalRow").map((tr, n) => {
       const cell = (i) => (i >= 0 && tr.cells[i] ? tr.cells[i].innerText.trim() : "");
-      return { tr, n, so: cell(iDoc).toUpperCase(), date: cell(iDate), day: dayOf(cell(iDate)), name: cell(iName), dept: cell(iDept) };
+      return { tr, n, so: cell(iDoc).toUpperCase(), date: cell(iDate), day: dayOf(cell(iDate)), name: cell(iName), dept: cell(iDept), memo: iMemo >= 0 ? cell(iMemo) : null };
     });
   }
 
@@ -122,7 +122,6 @@
   const TOMORROW_ON = setting("tomorrowSection", true) !== false;
   const SOON_DAYS = Math.min(14, Math.max(0, Number(setting("soonDays", 0)) || 0));
   function bucket(r, t) {
-    if (isSamples(r) && setting("samplesSection", true)) return "samples";
     if (r.day == null) return "nodate";
     if (r.day < t - (Number(setting("overdueGrace", 0)) || 0)) return "overdue"; // Settings: days of grace
     if (r.day < t) return "today"; // inside the grace days: still to go today
@@ -139,6 +138,137 @@
   // isn't committed to the order yet (it needs Commit Orders before it can be waved).
   const STOCK_WORD = { short: "Short", check: "Check", uncommitted: "Not committed", ready: "Ready" };
   const STOCK_COLOUR = { short: "#b00020", check: "#8a5a00", uncommitted: "#1f5fa8", ready: "#1b7f3b" };
+  // Stock area tinted per state with a mark before the word (5/12/2026: the states looked alike
+  // on tiles). Overdue stays the row/tile's pink; only the stock area takes these.
+  // Faint on purpose (5/12/2026: strong fills made big empty boxes "a bit much").
+  // Group headings (Overdue, Later...) as a dark bar so they stand out from the grey row bands (5/12/2026).
+  const GROUP_BG = "#3d4757";
+  const STOCK_TINT = { short: "#fcebed", check: "#fdf3e0", uncommitted: "#eaf1fb", ready: "#ecf7ef" };
+  const STOCK_MARK = { short: "✕", check: "!", uncommitted: "●", ready: "✓" };
+  const markOf = (state) => (STOCK_MARK[state] ? STOCK_MARK[state] + " " : "");
+  // Code style, long lists (5/12/2026): two columns inside the tile. Each column is as wide as
+  // the longest line, so the browser only splits when both fit; a narrow tile stays one column.
+  let colProbe = null;
+  function stockAllOpen(lines) {
+    if (stockLabelNow() !== "code") return '<div class="nsh-stock-all">';
+    if (lines.length <= 6) return '<div class="nsh-stock-all nsh-stock-codes">';
+    colProbe = colProbe || document.createElement("canvas").getContext("2d");
+    colProbe.font = '12px "Open Sans", Helvetica, Arial, sans-serif';
+    const w = Math.ceil(Math.max(...lines.map((l) => colProbe.measureText(itemLabel(l) + ": " + l.rest).width))) + 6;
+    return '<div class="nsh-stock-all nsh-stock-codes nsh-stock-cols" style="--nsh-col-w:' + w + 'px">';
+  }
+  // Every stock line always shows (5/12/2026: orders get sent off and people need to see
+  // all that's short). The "+N more" fold is off; set STOCK_SHOW to a number to bring it back.
+  const STOCK_SHOW = Infinity;
+  // Enlarge one tile (5/12/2026, "like full screen"): a bigger copy over the page; Esc, the cross
+  // or a click outside closes it. Links in it still work.
+  function zoomTile(tr) {
+    const old = document.getElementById("nsh-tile-zoom");
+    if (old) old.remove();
+    const wrap = document.createElement("div");
+    wrap.id = "nsh-tile-zoom";
+    const table = document.getElementById("div__body");
+    // Close button sits in its own bar above the tile so the tile never covers it (5/12/2026).
+    wrap.innerHTML = '<div class="nsh-zoom-box"><div class="nsh-zoom-bar"><a href="#" class="nsh-zoom-close" title="Close (Esc)">\u2715</a></div><div class="nsh-zoom-scroll"><table class="' + table.className + ' nsh-zoom-table"><tbody></tbody></table></div></div>';
+    const copy = tr.cloneNode(true);
+    copy.style.display = "";
+    wrap.querySelector("tbody").appendChild(copy);
+    const close = (e) => {
+      if (e) e.preventDefault();
+      wrap.remove();
+      document.removeEventListener("keydown", key, true);
+    };
+    const key = (e) => {
+      if (e.key === "Escape") {
+        e.stopPropagation();
+        close(e);
+      }
+    };
+    wrap.addEventListener("click", (e) => {
+      if (e.target === wrap || (e.target.closest && e.target.closest(".nsh-zoom-close"))) close(e);
+    });
+    document.addEventListener("keydown", key, true);
+    document.body.appendChild(wrap);
+  }
+  document.addEventListener("click", (e) => {
+    const z = e.target.closest && e.target.closest("a.nsh-tile-zoom");
+    if (z) {
+      e.preventDefault();
+      e.stopPropagation();
+      zoomTile(z.closest("tr"));
+    }
+  }, true);
+  document.addEventListener("click", (e) => {
+    const a = e.target.closest && e.target.closest("a.nsh-stock-more");
+    if (!a) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const td = a.closest("td");
+    const open = td.classList.toggle("nsh-stock-open");
+    a.textContent = open ? "Show less" : "+" + a.dataset.n + " more";
+    drawBands();
+  }, true);
+  // Grey band behind each row of tiles (5/12/2026: hard to tell where one row ends).
+  // Tiles have their own heights, so the bands are placed from where the tiles actually sit, and
+  // redrawn whenever the list changes size (filter, expand, stock, window).
+  let bandsWatch = null;
+  function drawBands() {
+    const table = document.getElementById("div__body");
+    const old = document.getElementById("nsh-row-bands");
+    const tiles = !!(table && table.classList.contains("nsh-view-tiles") && table.tBodies[0]);
+    if (table && table.parentElement) {
+      // White behind the bands: NetSuite's own grey on this box beats a stylesheet, so set it here.
+      const box = table.parentElement;
+      box.classList.toggle("nsh-bands-host", tiles);
+      if (tiles) box.style.setProperty("background-color", "#fff", "important");
+      else box.style.removeProperty("background-color");
+    }
+    if (!tiles) {
+      if (old) old.remove();
+      return;
+    }
+    const host = table.parentElement;
+    if (getComputedStyle(host).position === "static") host.style.position = "relative";
+    let layer = old;
+    if (!layer || layer.parentElement !== host) {
+      if (old) old.remove();
+      layer = document.createElement("div");
+      layer.id = "nsh-row-bands";
+      host.insertBefore(layer, table);
+    }
+    // An enlarge button on each tile (beside Edit | View).
+    table.querySelectorAll('tr.uir-list-row-tr > td[data-area="edit"]').forEach((td) => {
+      if (td.querySelector(".nsh-tile-zoom")) return;
+      const b = document.createElement("a");
+      b.href = "#";
+      b.className = "nsh-tile-zoom";
+      b.title = "Enlarge this order";
+      b.textContent = "\u2922";
+      td.appendChild(b);
+    });
+    const hr = host.getBoundingClientRect();
+    const tb = table.tBodies[0].getBoundingClientRect();
+    const rows = {};
+    [...table.tBodies[0].children].forEach((tr) => {
+      if (!tr.classList.contains("uir-list-row-tr") || tr.style.display === "none") return;
+      const r = tr.getBoundingClientRect();
+      if (!r.height) return;
+      const k = Math.round(r.top);
+      (rows[k] = rows[k] || []).push(r);
+    });
+    layer.innerHTML = Object.values(rows)
+      .map((list) => {
+        const top = Math.min(...list.map((r) => r.top)) - 8;
+        const bottom = Math.max(...list.map((r) => r.bottom)) + 8;
+        // The list area scrolls on its own, so add how far it's scrolled.
+        return '<div style="top:' + Math.round(top - hr.top + host.scrollTop) + "px;height:" + Math.round(bottom - top) + "px;left:" + Math.round(tb.left - hr.left + host.scrollLeft + 8) + "px;width:" + Math.round(tb.width - 16) + 'px"></div>';
+      })
+      .join("");
+    if (!bandsWatch && window.ResizeObserver) {
+      bandsWatch = new ResizeObserver(() => requestAnimationFrame(drawBands));
+      bandsWatch.observe(table);
+    }
+  }
   function stockFor(rows) {
     const orders = [...new Set(rows.map((r) => r.so).filter((o) => /^SO\d+$/.test(o)))];
     const lines = [];
@@ -403,7 +533,7 @@
   // "Check:" keeps the colour; each item is dark text with its code/name in bold.
   function stockHtml(r) {
     return (
-      '<span class="nsh-ps-state">' + esc((STOCK_WORD[r.stock] || "Check") + ":") + "</span>" +
+      '<span class="nsh-ps-state">' + esc(markOf(r.stock || "check") + (STOCK_WORD[r.stock] || "Check") + ":") + "</span>" +
       r.stockDetail
         .split("\n")
         .map((l) => {
@@ -418,9 +548,12 @@
 
   const LABELS = { overdue: "Overdue", today: "Ship today", tomorrow: "Tomorrow", soon: "Next " + SOON_DAYS + " days", later: "Later", samples: "Samples", nodate: "No ship date" };
   // The sections in Summary order, without the ones turned off in Settings.
+  // Samples (5/12/2026): no section of their own any more, they sit under their ship date like
+  // any order; the Samples count still picks them out (inBucket).
   const BUCKETS = ["overdue", "today", "tomorrow", "soon", "later", "samples", "nodate"].filter(
-    (b) => (b !== "tomorrow" || TOMORROW_ON) && (b !== "soon" || SOON_DAYS) && (b !== "samples" || setting("samplesSection", true))
+    (b) => (b !== "tomorrow" || TOMORROW_ON) && (b !== "soon" || SOON_DAYS)
   );
+  const inBucket = (r, t, b) => (b === "samples" ? isSamples(r) : bucket(r, t) === b);
   // Summary numbers hidden in Settings (4/12/2026), per page: "orders", "bucket:today",
   // "stock:ready", "flag:waved", "dept:*" (every department), "flag:chan:*" (every channel).
   const HIDDEN = new Set(((setting("summaryHide", {}) || {})[P.hideKey || P.id] || []).map(String));
@@ -430,12 +563,25 @@
   // Within one kind = either (Overdue or Ship today); across kinds = both (Overdue and
   // Stock short). null when nothing is picked.
   let filter = null;
+  // Memo words (5/12/2026): a count per word in Settings (default MULTIDROP), click to show only
+  // those orders. Spaces and dashes are ignored, so "MULTI-DROP" and "Multi drop" count too.
+  // Lists with no Memo column look through the whole row.
+  const MEMO_TAGS = String(setting("memoTags", "MULTIDROP") || "").split(",").map((t) => t.trim()).filter(Boolean);
+  const squash = (s) => String(s || "").toUpperCase().replace(/[\s\-_]+/g, "");
+  const memoHas = (r, tag) => squash(r.memo == null ? r.tr.textContent : r.memo).includes(squash(tag));
   const picked = (type, value) => !!(filter && filter[type] && filter[type].includes(value));
+  // Three clicks (5/12/2026): once = only these, twice = hide these (filter.not), three = back to normal.
+  const KINDS = ["bucket", "stock", "dept", "flag", "memo"];
+  const notPicked = (type, value) => !!(filter && filter.not && (filter.not[type] || []).includes(value));
+  const anyNot = (f) => !!(f && f.not && KINDS.some((k) => (f.not[k] || []).length));
+  const statClass = (type, value) => (picked(type, value) ? " nsh-stat-on" : notPicked(type, value) ? " nsh-stat-off" : "");
+  const statTip = (type, value) =>
+    picked(type, value) ? ' title="Showing only these. Click to hide them instead."' : notPicked(type, value) ? ' title="Hiding these. Click to show everything again."' : ' title="Click to show only these. Click again to hide them."';
   // Ship date range (3/12/2026): filter.from / filter.to as yyyy-mm-dd, either may be empty.
   const hasDates = (f) => !!(f && (f.from || f.to));
   // Search words (3/12/2026): filter.q, every word must be somewhere in the row.
   const searchWords = (f) => String((f && f.q) || "").toLowerCase().split(/\s+/).filter(Boolean);
-  const keepFilter = (f) => (f.bucket.length || f.stock.length || f.dept.length || f.flag.length || hasDates(f) || searchWords(f).length ? f : null);
+  const keepFilter = (f) => (f.bucket.length || f.stock.length || f.dept.length || f.flag.length || (f.memo || []).length || anyNot(f) || hasDates(f) || searchWords(f).length ? f : null);
   function setSearch(q) {
     const f = filter || { bucket: [], stock: [], dept: [], flag: [] };
     f.q = String(q || "").trim();
@@ -443,7 +589,13 @@
   }
   function togglePick(type, value) {
     const f = filter || { bucket: [], stock: [], dept: [], flag: [] };
-    f[type] = picked(type, value) ? f[type].filter((v) => v !== value) : f[type].concat(value);
+    f.not = f.not || {};
+    const drop = (list) => (list || []).filter((v) => v !== value);
+    if (picked(type, value)) {
+      f[type] = drop(f[type]);
+      f.not[type] = drop(f.not[type]).concat(value);
+    } else if (notPicked(type, value)) f.not[type] = drop(f.not[type]);
+    else f[type] = (f[type] || []).concat(value);
     filter = keepFilter(f);
   }
   const isoDay = (iso) => {
@@ -468,10 +620,19 @@
     rows.forEach((r) => {
       let show = true;
       if (filter) {
-        if (filter.bucket.length && !filter.bucket.includes(bucket(r, t))) show = false;
+        if (filter.bucket.length && !filter.bucket.some((b) => inBucket(r, t, b))) show = false;
         if (filter.dept.length && !filter.dept.includes(r.dept)) show = false;
         if (filter.stock.length && !(stock && stock[r.so] && filter.stock.includes(stock[r.so].state))) show = false;
         if (filter.flag.length && !flagsOf(r.so).some((k) => filter.flag.includes(k))) show = false;
+        if ((filter.memo || []).length && !filter.memo.some((tag) => memoHas(r, tag))) show = false;
+        if (anyNot(filter)) {
+          const no = filter.not;
+          if ((no.bucket || []).some((b) => inBucket(r, t, b))) show = false;
+          if ((no.dept || []).includes(r.dept)) show = false;
+          if ((no.stock || []).length && stock && stock[r.so] && no.stock.includes(stock[r.so].state)) show = false;
+          if ((no.flag || []).length && flagsOf(r.so).some((k) => no.flag.includes(k))) show = false;
+          if ((no.memo || []).some((tag) => memoHas(r, tag))) show = false;
+        }
         if (filter.from && (r.day == null || r.day < isoDay(filter.from))) show = false;
         if (filter.to && (r.day == null || r.day > isoDay(filter.to))) show = false;
         // Whole row, stock lines included (textContent also has the full stock list).
@@ -502,12 +663,13 @@
       g.style.display = n ? "" : "none";
       g.querySelector(".nsh-group-count").textContent = n + (n === 1 ? " order" : " orders");
     });
+    if (!ROOT) requestAnimationFrame(drawBands);
   }
 
   // Easier reading (fine to remodel the page): orders grouped under
-  // Overdue / Ship today / Tomorrow / Later / Samples headings, by ship date
+  // Overdue / Ship today / Tomorrow / Later headings, by ship date
   // inside each. Rows are moved, not changed, so their links still work.
-  const GROUP_ORDER = ["overdue", "today", "tomorrow", "soon", "later", "nodate", "samples"];
+  const GROUP_ORDER = ["overdue", "today", "tomorrow", "soon", "later", "nodate"];
 
   // The saved search highlights every row bold yellow, written onto each cell as
   // a forced inline style, so it says nothing and is hard to read (
@@ -581,6 +743,11 @@
         if (bg) td.style.setProperty("background-color", bg, "important");
       }
       const s = stock && stock[r.so];
+      // The cell's own colour variable, so the stripes (shade) and Tiles keep working around it.
+      if (s && STOCK_TINT[s.state]) {
+        td.style.setProperty("--nsh-cell-bg", STOCK_TINT[s.state]);
+        td.style.setProperty("--nsh-stock-line", STOCK_COLOUR[s.state]); // tiles: a thin line above the strip
+      } else ["--nsh-cell-bg", "--nsh-stock-line"].forEach((k) => td.style.removeProperty(k));
       if (!stock) td.innerHTML = '<span class="nsh-stock-wait">Checking...</span>';
       else if (!s) td.textContent = "";
       else if (s.state === "ready") td.innerHTML = '<span class="nsh-stock-ready">Ready</span>';
@@ -591,7 +758,10 @@
         td.innerHTML =
           '<span class="nsh-stock-' + s.state + '" data-detail="' + esc(texts.join("\n")) + '">' +
           STOCK_WORD[s.state] + ": " + '<span class="nsh-stock-brief">' + esc(names[0]) + (names.length > 1 ? " +" + (names.length - 1) + " more" : "") + "</span></span>" +
-          '<div class="nsh-stock-all">' + s.lines.map((l) => esc(itemLabel(l)) + ': <span class="nsh-ps-qty">' + esc(l.rest) + "</span>").join("<br>") + "</div>";
+          stockAllOpen(s.lines) +
+          s.lines.map((l, i) => '<div class="nsh-stock-line' + (i >= STOCK_SHOW ? " nsh-stock-extra" : "") + '">' + esc(itemLabel(l)) + ': <span class="nsh-ps-qty">' + esc(l.rest) + "</span></div>").join("") +
+          (s.lines.length > STOCK_SHOW ? '<a href="#" class="nsh-stock-more" data-n="' + (s.lines.length - STOCK_SHOW) + '">+' + (s.lines.length - STOCK_SHOW) + " more</a>" : "") +
+          "</div>";
       }
     });
 
@@ -606,6 +776,7 @@
     rows.forEach((r) => {
       const b = bucket(r, t);
       counts[b] = (counts[b] || 0) + 1;
+      if (isSamples(r)) counts.samples = (counts.samples || 0) + 1;
       if (r.dept) depts[r.dept] = (depts[r.dept] || 0) + 1; // none when the list has no Department column (4/12/2026)
       r.tr.classList.toggle("nsh-overdue-row", b === "overdue");
     });
@@ -642,10 +813,9 @@
     // counts as NetSuite's dotted links ("more similar to the style of netsuite").
     const stockCounts = { short: 0, check: 0, ready: 0, uncommitted: 0 };
     if (stock) Object.keys(stock).forEach((o) => stockCounts[stock[o].state]++);
-    const on = picked;
     const count = (type, value, n, bad) =>
       n
-        ? '<a href="#" class="dottedlink nsh-stat' + (bad ? " nsh-stat-bad" : "") + (on(type, value) ? " nsh-stat-on" : "") + '" data-type="' + type + '" data-value="' + esc(value) + '">' + n + "</a>"
+        ? '<a href="#" class="dottedlink nsh-stat' + (bad ? " nsh-stat-bad" : "") + statClass(type, value) + '"' + statTip(type, value) + ' data-type="' + type + '" data-value="' + esc(value) + '">' + n + "</a>"
         : '<span class="nsh-stat-zero">0</span>';
     const table = (cols) =>
       !cols.length ? "" :
@@ -666,11 +836,12 @@
       .filter((d) => showStat("dept", d))
       .sort((a, b) => depts[b] - depts[a])
       .map((d) => [d.split(" : ").pop(), count("dept", d, depts[d])]);
+    const memoCols = MEMO_TAGS.filter((tag) => showStat("memo", tag)).map((tag) => [tag, count("memo", tag, rows.filter((r) => memoHas(r, tag)).length)]);
     const flagTables = P.facts ? flagCounts(rows, stock).map((grp) => table(grp.filter((x) => x.wait || showStat("flag", x.key)).map((x) => [x.label, x.wait ? '<span class="nsh-stat-zero">Checking...</span>' : count("flag", x.key, x.n, x.bad)]))).join("") : "";
     const body = panel.querySelector(".uir-filters-body");
     body.innerHTML =
-      '<div class="nsh-stats-tables">' + table(when.concat(stockCols)) + flagTables + table(deptCols) + "</div>" +
-      (filter ? '<p class="nsh-stats-showing">Showing only ' + esc(filterText()) + '. <a href="#" class="dottedlink" id="nsh-stat-all">Show all</a></p>' : "");
+      '<div class="nsh-stats-tables">' + table(when.concat(stockCols)) + flagTables + table(memoCols) + table(deptCols) + "</div>" +
+      (filter ? '<p class="nsh-stats-showing">' + esc(showingText()) + '. <a href="#" class="dottedlink" id="nsh-stat-all">Show all</a></p>' : "");
     currentRows = rows;
     body.querySelectorAll(".nsh-stat[data-type]").forEach((b) => {
       b.onclick = (e) => {
@@ -709,9 +880,30 @@
     if (filter.stock.length) parts.push("Stock: " + filter.stock.map((v) => STOCK_WORD[v] || cap(v)).join(", "));
     if (filter.dept.length) parts.push("Department: " + filter.dept.map((v) => v.split(" : ").pop()).join(", "));
     if (filter.flag.length) parts.push(filter.flag.map(flagWord).join(", "));
+    if ((filter.memo || []).length) parts.push("Memo: " + filter.memo.join(", "));
     if (hasDates(filter)) parts.push(datesText(filter));
     if (searchWords(filter).length) parts.push('Search: "' + filter.q + '"');
     return parts.join("  \u00b7  ");
+  }
+  // Hidden counts (the second click), in words: "Samples, Stock Short".
+  function notWords(lower) {
+    if (!anyNot(filter)) return [];
+    const no = filter.not;
+    const w = [].concat(
+      (no.bucket || []).map((v) => LABELS[v]),
+      (no.stock || []).map((v) => "Stock " + (STOCK_WORD[v] || v)),
+      (no.dept || []).map((v) => v.split(" : ").pop()),
+      (no.flag || []).map(flagWord),
+      no.memo || []
+    );
+    return lower ? w.map((x) => String(x).toLowerCase()) : w;
+  }
+  // The whole line: "Showing only Ship date: Overdue. Hiding Samples" / "Hiding Samples".
+  function showingText() {
+    if (!filter) return "";
+    const shown = filterText();
+    const hid = notWords().join(", ");
+    return (shown ? "Showing only " + shown : "") + (shown && hid ? ". " : "") + (hid ? "Hiding " + hid : "");
   }
   function filterLabel() {
     if (!filter) return "";
@@ -720,8 +912,10 @@
     if (filter.stock.length) parts.push("stock " + filter.stock.map((v) => (STOCK_WORD[v] || v).toLowerCase()).join(" or "));
     if (filter.dept.length) parts.push(filter.dept.map((v) => v.split(" : ").pop()).join(" or "));
     if (filter.flag.length) parts.push(filter.flag.map((v) => flagWord(v).toLowerCase()).join(" or "));
+    if ((filter.memo || []).length) parts.push(filter.memo.join(" or ").toLowerCase());
     if (hasDates(filter)) parts.push(datesText(filter).replace(/^Ship date /, "").replace(/\/(\d{4})/g, ""));
     if (searchWords(filter).length) parts.push('"' + filter.q + '"');
+    notWords(true).forEach((w) => parts.push("not " + w));
     return parts.join(", ");
   }
 
@@ -843,12 +1037,18 @@
     const isPrint = button.classList.contains("uir-list-print");
     const isCsv = button.classList.contains("uir-list-export-csv");
     const isPdf = button.classList.contains("uir-list-export-pdf");
-    const choices = isPrint || isPdf
+    // Each icon its own job (5/12/2026): the PDF icon saves files (PDF, image), the printer prints.
+    const choices = isPdf
       ? [
           ["pdf", "This page as a PDF, " + what],
           ["image", "This page as an image (PNG), " + what],
           ["image-copy", "Copy this page as an image, " + what],
-          ["standard", isPdf ? "NetSuite standard PDF export" : "NetSuite standard print"],
+          ["standard", "NetSuite standard PDF export"],
+        ]
+      : isPrint
+      ? [
+          ["print", "Print this page, " + what],
+          ["standard", "NetSuite standard print"],
         ]
       : isCsv
         ? [
@@ -874,6 +1074,8 @@
             toast("Copied " + ex.count + " tracker row" + (ex.count === 1 ? "" : "s"));
           });
         } else if (choice === "pdf") {
+          pagePdf();
+        } else if (choice === "print") {
           printPage();
         } else if (choice === "image" || choice === "image-copy") {
           pageImage(choice === "image-copy");
@@ -918,6 +1120,7 @@
     rows.forEach((r) => {
       const b = bucket(r, t);
       counts[b] = (counts[b] || 0) + 1;
+      if (isSamples(r)) counts.samples = (counts.samples || 0) + 1;
       if (r.dept) depts[r.dept] = (depts[r.dept] || 0) + 1; // none when the list has no Department column (4/12/2026)
       const st = lastStock && lastStock[r.so];
       if (st) stockCounts[st.state]++;
@@ -930,7 +1133,9 @@
       .sort((a, b) => depts[b] - depts[a])
       .map((d) => [d.split(" : ").pop(), String(depts[d])]);
     const flags = P.facts ? flagCounts(rows, lastStock).map((grp) => grp.filter((x) => x.n && showStat("flag", x.key)).map((x) => [x.label, String(x.n)])).filter((g) => g.length) : [];
-    return [when].concat(flags, [dept]);
+    // Memo words too (5/12/2026), like the page's Summary.
+    const memo = MEMO_TAGS.filter((tag) => showStat("memo", tag)).map((tag) => [tag, String(rows.filter((r) => memoHas(r, tag)).length)]).filter((c) => c[1] !== "0");
+    return [when].concat(flags, memo.length ? [memo] : [], [dept]);
   }
   function pageSnapshot() {
     const table = document.getElementById("div__body");
@@ -973,8 +1178,8 @@
     return { cols, groups, summary };
   }
 
-  // PDF: a clean copy of the summary and the list, shown only while printing, landscape;
-  // the browser's print dialog then saves it as a PDF (or prints it).
+  // Print: a clean copy of the summary and the list, shown only while printing, landscape.
+  // (5/12/2026: "This page as a PDF" now saves a file straight away, see pagePdf.)
   function printPage() {
     const snap = pageSnapshot();
     if (!snap.groups.some((g) => g.rows.length)) return alert("Print: no orders showing.");
@@ -1001,7 +1206,7 @@
                     const text =
                       isStock && r.stockDetail && r.stock !== "ready"
                         ? stockHtml(r)
-                        : esc(v);
+                        : (isStock && v ? esc(markOf(r.stock)) : "") + esc(v);
                     return '<td class="' + (isStock ? "nsh-print-stock-" + r.stock : "") + '">' + text + "</td>";
                   })
                   .join("") +
@@ -1012,7 +1217,7 @@
       .join("");
     // Tiles view prints as cards (24/11/2026: the PDF follows the chosen view).
     // Every view prints the full stock list.
-    const stockText = (r, v) => (r.stockDetail && r.stock !== "ready" ? stockHtml(r) : esc(v));
+    const stockText = (r, v) => (r.stockDetail && r.stock !== "ready" ? stockHtml(r) : (v ? esc(markOf(r.stock)) : "") + esc(v));
     const cards = () => {
       const at = (name) => snap.cols.findIndex((c) => c.name.toUpperCase() === name);
       const top = [at("DOCUMENT NUMBER"), at("SHIP DATE")].filter((i) => i >= 0);
@@ -1022,7 +1227,7 @@
             (g.title ? '<div class="nsh-print-group nsh-print-cardgroup">' + esc(g.title) + "</div>" : "") +
             '<div class="nsh-print-cards">' +
             g.rows
-              .map((r) => {
+              .map((r, ri) => {
                 const field = (i) => {
                   const c = snap.cols[i];
                   const isStock = /STOCK/i.test(c.name);
@@ -1031,6 +1236,7 @@
                   return '<div class="nsh-print-field' + (isStock ? " nsh-print-stock-" + r.stock : "") + '"><span>' + esc(c.name) + "</span>" + v + "</div>";
                 };
                 return (
+                  (ri && ri % 3 === 0 ? '</div><div class="nsh-print-cards">' : "") + // a new grey band every 3 cards
                   '<div class="nsh-print-card' + (r.overdue ? " nsh-print-overdue" : "") + '"><div class="nsh-print-cardtop">' + top.map(field).join("") + "</div>" +
                   snap.cols.map((c, i) => (top.includes(i) ? "" : field(i))).join("") + "</div>"
                 );
@@ -1042,7 +1248,7 @@
     };
     sheet.innerHTML =
       '<div class="nsh-print-head"><h1>' + esc(P.title) + "</h1><span>" + esc(todayText()) + "</span></div>" +
-      (filter ? '<p class="nsh-print-filter">Showing only ' + esc(filterText()) + "</p>" : "") + summaryHtml +
+      (filter ? '<p class="nsh-print-filter">' + esc(showingText()) + "</p>" : "") + summaryHtml +
       (layoutNow() === "tiles"
         ? cards()
         : '<table class="nsh-print-list"><thead><tr>' + snap.cols.map((c) => "<th>" + esc(c.name) + "</th>").join("") + "</tr></thead><tbody>" + body + "</tbody></table>");
@@ -1102,8 +1308,8 @@
     const CELL_FONT = f(12), HEAD_FONT = f(10), BOLD = f(12, 700);
     // Stock cell lines: [{ parts: [[text, font, colour]...] }]
     const stockLines = (r, maxW, v) => {
-      if (!r.stockDetail || r.stock === "ready") return [{ parts: [[String(v || ""), CELL_FONT, r.stock === "ready" ? "#1b7f3b" : "#333"]] }];
-      const lines = [{ parts: [[(STOCK_WORD[r.stock] || "Check") + ":", f(12, 700), STOCK_COLOUR[r.stock] || STOCK_COLOUR.check]] }];
+      if (!r.stockDetail || r.stock === "ready") return [{ parts: [[(v ? markOf(r.stock) : "") + String(v || ""), CELL_FONT, r.stock === "ready" ? "#1b7f3b" : "#333"]] }];
+      const lines = [{ parts: [[markOf(r.stock || "check") + (STOCK_WORD[r.stock] || "Check") + ":", f(12, 700), STOCK_COLOUR[r.stock] || STOCK_COLOUR.check]] }];
       r.stockDetail.split("\n").forEach((l) => {
         const i = l.lastIndexOf(": ");
         const label = i > 0 ? l.slice(0, i) : l;
@@ -1167,22 +1373,59 @@
         y += 14 + lines.length * LINE + 6;
       });
       if (iStock >= 0) {
-        const st = stockLines(r, inner, r.cells[iStock]);
-        blocks.push({ kind: "stock", y, lines: st });
-        y += 14 + st.length * LINE + 6;
+        y += 4; // a little more room above the stock line
+        let st = stockLines(r, inner, r.cells[iStock]);
+        // Code style, long list: two columns when the longest line fits twice (like the page).
+        // The card is narrower than on screen, so a list that only fits at a size smaller gets it
+        // (5/12/2026: long lists stayed one column and made whole rows a page tall).
+        const lineW = (ln) => ln.parts.reduce((a, p) => a + width(p[0], p[1]), 0);
+        const widest = (lines) => (lines.length > 1 ? Math.max(...lines.slice(1).map(lineW)) : 0);
+        const GAP = 17; // between the columns, the divider in the middle
+        const longCode = stockLabelNow() === "code" && st.length - 1 > 6;
+        let colW = widest(st);
+        // The largest size from 12px down to 10px at which two columns fit.
+        for (const size of [11.5, 11, 10.5, 10]) {
+          if (!longCode || colW * 2 + GAP <= inner) break;
+          const small = st.map((ln, j) => (j ? { parts: ln.parts.map(([t, font, c]) => [t, font.replace(" 12px", " " + size + "px"), c]) } : ln));
+          if (widest(small) * 2 + GAP <= inner) {
+            st = small;
+            colW = widest(small);
+          }
+        }
+        const items = st.slice(1);
+        const cols = longCode && colW * 2 + GAP <= inner ? 2 : 1;
+        const rowsN = cols === 2 ? 1 + Math.ceil(items.length / 2) : st.length;
+        blocks.push({ kind: "stock", y, lines: st, cols, colX: colW + GAP, rows: rowsN });
+        y += 17 + rowsN * LINE + 6; // a little room under the STOCK heading (5/12/2026)
       }
       return { blocks, h: y + CP - 6 };
     };
     const tableW = cards ? PER_ROW * CARD_W + (PER_ROW - 1) * CARD_GAP : cols.reduce((a, c) => a + c.w, 0);
     // Summary tables: [label, value] pairs side by side.
-    const sumW = (pairs) => pairs.reduce((a, p) => a + Math.max(width(p[0].toUpperCase(), HEAD_FONT), width(p[1], f(13, 600))) + 20, 0);
-    const W = Math.max(tableW, 700, ...snap.summary.map(sumW)) + PAD * 2;
+    // Summary as one strip, like the page (5/12/2026: each group sat apart with a gap), wrapping
+    // onto another line when it's wider than the list.
+    const cellW = (p) => Math.max(width(p[0].toUpperCase(), HEAD_FONT), width(p[1], f(13, 600))) + 20;
+    const W = Math.max(tableW, 700) + PAD * 2;
+    const sumCells = [];
+    let sumLines = 0;
+    {
+      let cx = PAD;
+      snap.summary.flat().forEach((p) => {
+        const w = cellW(p);
+        if (!sumLines || cx + w > W - PAD) {
+          sumLines++;
+          cx = PAD;
+        }
+        sumCells.push({ p, x: cx, line: sumLines - 1, w });
+        cx += w;
+      });
+    }
     // Measure rows first, then draw.
     const layout = [];
-    const FILTER = filterText();
+    const FILTER = showingText();
     const FL = FILTER ? 24 : 0; // the "Showing only ..." line under the title
     let y = PAD + 34 + FL; // title
-    y += snap.summary.filter((p) => p.length).length ? 48 : 0;
+    y += sumLines * 48;
     y += 6;
     const headY = y;
     if (!cards) y += 24;
@@ -1197,8 +1440,9 @@
         for (let k = 0; k < g.rows.length; k += PER_ROW) {
           const row = g.rows.slice(k, k + PER_ROW).map((r) => Object.assign({ r }, cardBlocks(r)));
           const h = Math.max(...row.map((c) => c.h));
-          row.forEach((c, j) => layout.push({ kind: "card", x: PAD + j * (CARD_W + CARD_GAP), y, h, r: c.r, blocks: c.blocks }));
-          y += h + CARD_GAP;
+          layout.push({ kind: "band", y: y - 8, h: h + 16 });
+          row.forEach((c, j) => layout.push({ kind: "card", x: PAD + j * (CARD_W + CARD_GAP), y, h, own: c.h, r: c.r, blocks: c.blocks }));
+          y += h + 24; // band (h + 16) and an 8px gap to the next one (5/12/2026: was 12, more rows per page)
         }
         return;
       }
@@ -1211,44 +1455,55 @@
       });
     });
     const H = y + PAD;
+    // Where a PDF page may end (pagePdf): before a section heading, row or row of cards, never
+    // straight after a heading. A row of cards is cut above its grey band, never at the cards
+    // (5/12/2026: that left a sliver of the next band at the foot of the page, and a heading
+    // alone at the bottom with its cards on the next page).
+    const cuts = [];
+    layout.forEach((l, k) => {
+      if (l.kind === "card") return;
+      if (k && layout[k - 1].kind === "group") return;
+      if (!cuts.length || cuts[cuts.length - 1] !== l.y) cuts.push(l.y);
+    });
     // Big pictures are drawn at 1x (Chrome's canvas limit is about 32,000 px tall).
     let S = 2;
     if (H * S > 30000 || W * S > 30000) S = 1;
     if (H > 30000) throw new Error("too many rows for one picture (" + layout.filter((l) => l.kind === "row").length + "). Filter the list first");
     const cv = document.createElement("canvas");
+    cv.nshPage = { W, H, S, cuts };
     cv.width = Math.ceil(W * S);
     cv.height = Math.ceil(H * S);
     const ctx = cv.getContext("2d");
     ctx.scale(S, S);
     ctx.textBaseline = "top";
+    // Every word drawn is also noted (place, size, width), so the PDF can lay selectable text over the picture.
+    cv.nshPage.text = [];
     const text = (t, x, yy, font, colour, align) => {
       ctx.font = font;
       ctx.fillStyle = colour;
       ctx.textAlign = align || "left";
       ctx.fillText(String(t), x, yy);
+      const str = String(t);
+      if (!str.trim()) return;
+      const w = ctx.measureText(str).width;
+      const size = Number((/(\d+(?:\.\d+)?)px/.exec(font) || [])[1]) || 12;
+      cv.nshPage.text.push({ t: str, x: align === "right" ? x - w : align === "center" ? x - w / 2 : x, y: yy, size, w, bold: /^(6|7|8|9)00 /.test(font) });
     };
     ctx.fillStyle = "#fff";
     ctx.fillRect(0, 0, W, H);
     // Title and date, with the line under them.
-    text("Pending Orders", PAD, PAD, f(20, 700), "#333");
+    text(P.title, PAD, PAD, f(20, 700), "#333"); // the page's own name (5/12/2026: Online said Pending Orders)
     text(todayText(), W - PAD, PAD + 6, f(13), "#666", "right");
     ctx.fillStyle = "#607799";
     ctx.fillRect(PAD, PAD + 30, W - PAD * 2, 2);
-    if (FILTER) text("Showing only " + FILTER, PAD, PAD + 38, f(13), "#555");
+    if (FILTER) text(FILTER, PAD, PAD + 38, f(13), "#555");
     // Summary.
-    let sx = PAD;
-    const sy = PAD + 40 + FL;
-    snap.summary.forEach((pairs) => {
-      if (!pairs.length) return;
-      pairs.forEach((p) => {
-        const w = Math.max(width(p[0].toUpperCase(), HEAD_FONT), width(p[1], f(13, 600))) + 20;
-        ctx.fillStyle = "#e5e5e5";
-        ctx.fillRect(sx, sy, w, 18);
-        text(p[0].toUpperCase(), sx + w / 2, sy + 4, HEAD_FONT, "#666", "center");
-        text(p[1], sx + w / 2, sy + 22, f(13, 600), "#255599", "center");
-        sx += w;
-      });
-      sx += 16;
+    sumCells.forEach(({ p, x: sx, line, w }) => {
+      const sy = PAD + 40 + FL + line * 48;
+      ctx.fillStyle = "#e5e5e5";
+      ctx.fillRect(sx, sy, w, 18);
+      text(p[0].toUpperCase(), sx + w / 2, sy + 4, HEAD_FONT, "#666", "center");
+      text(p[1], sx + w / 2, sy + 22, f(13, 600), "#255599", "center");
     });
     // Column headings (the table only).
     let x = PAD;
@@ -1271,11 +1526,30 @@
     };
     // Sections and rows (or cards).
     layout.forEach((l) => {
+      if (l.kind === "band") {
+        roundRect(PAD - 6, l.y, tableW + 12, l.h, 6);
+        ctx.fillStyle = "#d3dae4";
+        ctx.fill();
+        return;
+      }
       if (l.kind === "card") {
-        roundRect(l.x + 0.5, l.y + 0.5, CARD_W - 1, l.h - 1, 4);
+        // Each card its own height (5/12/2026, like the page's tiles).
+        const ch = l.own || l.h;
+        roundRect(l.x + 0.5, l.y + 0.5, CARD_W - 1, ch - 1, 4);
         ctx.fillStyle = l.r.overdue ? OVERDUE_BG : "#fff";
         ctx.fill();
-        ctx.strokeStyle = "#c9d1dc";
+        // Stock straight under the details; the card ends where its content ends (5/12/2026).
+        const sb = l.blocks.find((b) => b.kind === "stock");
+        if (sb && STOCK_TINT[l.r.stock]) {
+          ctx.save();
+          ctx.clip();
+          ctx.fillStyle = STOCK_TINT[l.r.stock];
+          ctx.fillRect(l.x, l.y + sb.y - 8, CARD_W, ch - sb.y + 8);
+          ctx.fillStyle = STOCK_COLOUR[l.r.stock];
+          ctx.fillRect(l.x, l.y + sb.y - 8, CARD_W, 2);
+          ctx.restore();
+        }
+        ctx.strokeStyle = "#4f5b6b";
         ctx.lineWidth = 1;
         ctx.stroke();
         const cx = l.x + CP;
@@ -1297,11 +1571,21 @@
             text("AMOUNT", l.x + CARD_W - CP, yy, LABEL_FONT, "#6f6f6f", "right");
             text(b.amount, l.x + CARD_W - CP, yy + 14, CELL_FONT, "#333", "right");
           } else if (b.kind === "stock") {
-            text("STOCK", cx, yy, LABEL_FONT, "#6f6f6f");
+            text("STOCK", cx, yy, f(10, 700), "#333");
+            const half = Math.ceil((b.lines.length - 1) / 2);
+            if (b.cols === 2) {
+              // Divider between the columns, like the page.
+              ctx.fillStyle = "rgba(60, 70, 85, 0.28)";
+              ctx.fillRect(cx + b.colX - 9, yy + 17 + LINE, 1, (b.rows - 1) * LINE);
+            }
             b.lines.forEach((ln, j) => {
-              let px = cx;
+              // Two columns: the heading line, then items top to bottom down the left, then the right.
+              const two = b.cols === 2 && j > 0;
+              const col = two && j - 1 >= half ? 1 : 0;
+              const row = two ? 1 + ((j - 1) % half) : j;
+              let px = cx + col * (b.colX || 0);
               ln.parts.forEach(([t, font, colour]) => {
-                text(t, px, yy + 14 + j * LINE, font, colour);
+                text(t, px, yy + 17 + row * LINE, font, colour);
                 px += width(t, font);
               });
             });
@@ -1310,9 +1594,9 @@
         return;
       }
       if (l.kind === "group") {
-        ctx.fillStyle = "#dfe4eb";
+        ctx.fillStyle = GROUP_BG;
         ctx.fillRect(PAD, l.y + 6, tableW, 24);
-        text(l.title, PAD + CELL, l.y + 11, f(13, 600), "#333");
+        text(l.title, PAD + CELL, l.y + 11, f(13, 700), "#fff");
         return;
       }
       ctx.fillStyle = l.r.overdue ? OVERDUE_BG : l.i % 2 ? STRIPE_BG : "#fff";
@@ -1322,6 +1606,10 @@
       let cx = PAD;
       cols.forEach((c, k) => {
         const cell = l.cells[k];
+        if (cell.stock && STOCK_TINT[l.r.stock]) {
+          ctx.fillStyle = STOCK_TINT[l.r.stock];
+          ctx.fillRect(cx, l.y, c.w, l.h - 1);
+        }
         if (cell.stock) {
           cell.stock.forEach((ln, j) => {
             let px = cx + CELL;
@@ -1375,6 +1663,132 @@
     }
   }
 
+  // ---------- this page as a PDF file (5/12/2026) ----------
+  // "This page as a PDF" only opened the print dialog. Now the page picture (same as the image
+  // export) is cut into A4 landscape pages at row/card edges and saved as a PDF, written here by
+  // hand: one JPEG per page with the words laid over it as invisible text, so it can still be
+  // selected, copied and searched. No library needed on the page.
+  // The lowest y between from and to that no word crosses (to itself if there's none).
+  function textGap(words, from, to) {
+    const busy = words.filter((w) => w.y + w.size * 1.15 > from && w.y < to).map((w) => [w.y - 0.5, w.y + w.size * 1.15]);
+    for (let y = Math.floor(to); y > from; y--) if (!busy.some(([a, b]) => y > a && y < b)) return y;
+    return to;
+  }
+  function pdfFromCanvas(cv) {
+    const { W, H, S, cuts } = cv.nshPage;
+    const PW = 842, PH = 595, M = 24; // A4 landscape in points, margin
+    const k = (PW - M * 2) / W; // points per picture px
+    const maxH = (PH - M * 2) / k;
+    const slices = [];
+    for (let top = 0; top < H - 1; ) {
+      let end = top + maxH;
+      if (end < H) {
+        const c = cuts.filter((y) => y > top + 40 && y <= end).pop();
+        if (c) end = c;
+        // A row taller than a whole page (a very long stock list): no row edge fits, so cut in a
+        // gap between lines of text instead of through the words (5/12/2026).
+        else end = textGap(cv.nshPage.text || [], top + maxH / 2, end);
+      } else end = H;
+      slices.push([top, end]);
+      top = end;
+    }
+    // Helvetica (built into every PDF reader) with WinAnsi: anything outside it becomes a space.
+    const measure = document.createElement("canvas").getContext("2d");
+    const pdfStr = (t) =>
+      "(" + String(t).replace(/\u2715/g, "x").replace(/\u2713/g, "v").replace(/\u25cf/g, "-").replace(/[\u2018\u2019]/g, "'").replace(/[\u201c\u201d]/g, '"').replace(/[\u2013\u2014]/g, "-")
+        .split("").map((ch) => {
+          const c = ch.charCodeAt(0);
+          if (ch === "(" || ch === ")" || ch === "\\") return "\\" + ch;
+          if (c >= 32 && c < 127) return ch;
+          if (c >= 160 && c < 256) return "\\" + c.toString(8).padStart(3, "0");
+          return " ";
+        }).join("") + ")";
+    const textLayer = (a, b) => {
+      const out = ["BT 3 Tr"];
+      (cv.nshPage.text || []).forEach((w) => {
+        if (w.y < a || w.y >= b) return;
+        measure.font = (w.bold ? "700 " : "400 ") + w.size + "px Arial"; // Arial = Helvetica's widths
+        const hw = measure.measureText(w.t).width || 1;
+        const X = M + w.x * k;
+        const Y = PH - M - (w.y - a + w.size * 0.8) * k;
+        out.push("/" + (w.bold ? "F2" : "F1") + " " + (w.size * k).toFixed(2) + " Tf " + ((100 * w.w) / hw).toFixed(1) + " Tz 1 0 0 1 " + X.toFixed(2) + " " + Y.toFixed(2) + " Tm " + pdfStr(w.t) + " Tj");
+      });
+      out.push("ET");
+      return out.join("\n");
+    };
+    const pages = slices.map(([a, b]) => {
+      const pc = document.createElement("canvas");
+      pc.width = cv.width;
+      pc.height = Math.ceil((b - a) * S);
+      const x = pc.getContext("2d");
+      x.fillStyle = "#fff";
+      x.fillRect(0, 0, pc.width, pc.height);
+      x.drawImage(cv, 0, Math.floor(a * S), cv.width, pc.height, 0, 0, pc.width, pc.height);
+      const bin = atob(pc.toDataURL("image/jpeg", 0.92).split(",")[1]);
+      const jpg = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) jpg[i] = bin.charCodeAt(i);
+      return { jpg, w: pc.width, h: pc.height, ph: (b - a) * k, words: textLayer(a, b) };
+    });
+    const enc = new TextEncoder();
+    const parts = [];
+    let len = 0;
+    const offs = [];
+    const put = (x) => {
+      const b = typeof x === "string" ? enc.encode(x) : x;
+      parts.push(b);
+      len += b.length;
+    };
+    const obj = (n, body) => {
+      offs[n] = len;
+      put(n + " 0 obj\n");
+      body();
+      put("\nendobj\n");
+    };
+    put("%PDF-1.4\n%\xe2\xe3\xcf\xd3\n");
+    const n = pages.length;
+    const pageId = (i) => 5 + i * 3; // 3 and 4 = the two fonts
+    obj(1, () => put("<< /Type /Catalog /Pages 2 0 R >>"));
+    obj(2, () => put("<< /Type /Pages /Count " + n + " /Kids [" + pages.map((p, i) => pageId(i) + " 0 R").join(" ") + "] >>"));
+    obj(3, () => put("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"));
+    obj(4, () => put("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>"));
+    pages.forEach((p, i) => {
+      const id = pageId(i);
+      const draw = "q " + (PW - M * 2).toFixed(2) + " 0 0 " + p.ph.toFixed(2) + " " + M + " " + (PH - M - p.ph).toFixed(2) + " cm /Im0 Do Q\n" + p.words;
+      obj(id, () => put("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 " + PW + " " + PH + "] /Resources << /XObject << /Im0 " + (id + 2) + " 0 R >> /Font << /F1 3 0 R /F2 4 0 R >> >> /Contents " + (id + 1) + " 0 R >>"));
+      obj(id + 1, () => put("<< /Length " + draw.length + " >>\nstream\n" + draw + "\nendstream"));
+      obj(id + 2, () => {
+        put("<< /Type /XObject /Subtype /Image /Width " + p.w + " /Height " + p.h + " /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length " + p.jpg.length + " >>\nstream\n");
+        put(p.jpg);
+        put("\nendstream");
+      });
+    });
+    const total = 5 + n * 3;
+    const xref = len;
+    put("xref\n0 " + total + "\n0000000000 65535 f \n");
+    for (let i = 1; i < total; i++) put(String(offs[i]).padStart(10, "0") + " 00000 n \n");
+    put("trailer\n<< /Size " + total + " /Root 1 0 R >>\nstartxref\n" + xref + "\n%%EOF\n");
+    return { blob: new Blob(parts, { type: "application/pdf" }), pages: n };
+  }
+  function pagePdf() {
+    const snap = pageSnapshot();
+    if (!snap.groups.some((g) => g.rows.length)) return alert("PDF: no orders showing.");
+    let out;
+    try {
+      out = pdfFromCanvas(drawPageImage(snap, layoutNow() === "tiles"));
+    } catch (err) {
+      return alert("PDF: couldn't make it: " + err.message + ".");
+    }
+    const url = URL.createObjectURL(out.blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = P.file + "-" + todayText().replace(/\//g, "-") + ".pdf";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    toast("Saved the page as a PDF (" + out.pages + " page" + (out.pages === 1 ? "" : "s") + ")");
+  }
+
   // Excel laid out like the page (title, summary, sections, colours, stock).
   function pageExcel() {
     const api = window.__nshOrderExport;
@@ -1383,7 +1797,7 @@
     if (!snap.groups.some((g) => g.rows.length)) return alert("Export: no orders showing.");
     const blob = api.pageWorkbook({
       title: P.title,
-      subtitle: (filter ? "Showing only " + filterText() + ".  " : "") + "Exported " + todayText() + " from NetSuite",
+      subtitle: (filter ? showingText() + ".  " : "") + "Exported " + todayText() + " from NetSuite",
       summary: snap.summary,
       header: snap.cols.map((c) => c.name),
       widths: snap.cols.map((c) => Math.max(8, Math.min(60, Math.round(c.px / 7)))),
@@ -1519,11 +1933,24 @@
     } catch (e) {}
     return LAYOUTS.some((l) => l[0] === v) ? v : "normal";
   }
+  // Dark page behind the list (a dark theme or a dark-mode add-on, 5/12/2026): tile edges go
+  // light instead of dark. Reads the first solid background from the table outwards.
+  function darkBehind(el) {
+    for (let n = el; n && n.nodeType === 1; n = n.parentElement) {
+      const m = /rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)(?:,\s*([\d.]+))?/.exec(getComputedStyle(n).backgroundColor || "");
+      if (!m || (m[4] !== undefined && Number(m[4]) < 0.5)) continue;
+      return 0.299 * m[1] + 0.587 * m[2] + 0.114 * m[3] < 110;
+    }
+    return false;
+  }
   function applyLayout(v) {
     const table = document.getElementById("div__body");
     if (!table) return;
     LAYOUTS.forEach((l) => table.classList.toggle("nsh-view-" + l[0], l[0] === v && v !== "normal"));
+    table.classList.toggle("nsh-dark-page", darkBehind(table));
+    table.classList.add("nsh-helper"); // row lines and hover box (content.css)
     window.dispatchEvent(new Event("resize"));
+    requestAnimationFrame(drawBands);
   }
   // Tiles show each value under its column name, and place the main ones by name.
   const TILE_AREAS = { "DOCUMENT NUMBER": "doc", "SHIP DATE": "date", "EDIT | VIEW": "edit", NAME: "name", STATUS: "status", DEPARTMENT: "dept", AMOUNT: "amount", MEMO: "memo", STOCK: "stock" };
@@ -1551,7 +1978,11 @@
   // (attributes and ids stripped so NetSuite's own scripts leave it alone).
   function addViewField() {
     if (document.getElementById("nsh-view-field")) return;
-    const style = document.querySelector(".uir-filters:not(#nsh-stats-panel) .uir-field-wrapper");
+    // NetSuite's Style field, found by its label (5/12/2026: the Online page has Name, Date,
+    // Status... before it, and View landed after Name).
+    const wrappers = [...document.querySelectorAll(".uir-filters:not(#nsh-stats-panel) .uir-field-wrapper")];
+    const labelOf = (w) => ((w.querySelector(".uir-label") || {}).textContent || "").trim();
+    const style = wrappers.find((w) => /^style$/i.test(labelOf(w))) || wrappers[0];
     let field;
     if (style) {
       field = style.cloneNode(true);
@@ -1595,13 +2026,19 @@
         try {
           localStorage.setItem(LAYOUT_KEY, v);
         } catch (err) {}
-        if (P.syncSettings) tellSettings("pendingView", v);
+        // Kept in step with Settings (5/12/2026: the Online page too, as "onlineView").
+        if (P.syncSettings) tellSettings(P.syncSettings, v);
         show();
         applyLayout(v);
       });
     });
     if (style) {
-      style.after(field);
+      // The helper's own fields get a row of their own at the top of the Filters box, NetSuite's
+      // fields stay below (5/12/2026: mixed in with Name / Date / Status they looked messy).
+      const row = document.createElement("div");
+      row.id = "nsh-filter-row";
+      style.parentNode.insertBefore(row, style.parentNode.firstChild);
+      row.appendChild(field);
       // 24/11/2026: with View there, NetSuite's Style field isn't needed
       // (Grid looks like Normal here). Hidden while it says Normal; if someone has
       // Grid or Report on, it stays so they can switch back.
@@ -1610,6 +2047,8 @@
         style.style.display = "none";
         field.style.marginLeft = "0";
       }
+      // Nothing of NetSuite's left to show under the row: no dividing line.
+      if (!wrappers.some((w) => w !== style && w.offsetWidth)) row.classList.add("nsh-filter-row-only");
     } else {
       const panel = document.getElementById("nsh-stats-panel");
       if (panel) panel.querySelector(".uir-filters-body").appendChild(field);
@@ -1655,7 +2094,7 @@
     const field = document.createElement("div");
     field.id = "nsh-dates-field";
     field.className = "uir-field-wrapper";
-    field.style.cssText = "display:inline-block;vertical-align:top;margin-left:30px";
+    field.style.cssText = "display:inline-block;vertical-align:top";
     const box = 'type="date" style="height:22px;font-size:12px;border:1px solid #ccc;border-radius:2px;padding:0 4px;color:#333"';
     field.innerHTML =
       '<span class="smalltextnolink uir-label" style="display:block">Ship date</span>' +
@@ -1694,7 +2133,7 @@
     const field = document.createElement("div");
     field.id = "nsh-search-field";
     field.className = "uir-field-wrapper";
-    field.style.cssText = "display:inline-block;vertical-align:top;margin-left:30px";
+    field.style.cssText = "display:inline-block;vertical-align:top";
     field.innerHTML =
       '<span class="smalltextnolink uir-label" style="display:block">Search</span>' +
       '<span class="uir-field" style="display:inline-flex;align-items:center;gap:6px;font-size:12px">' +
@@ -1896,20 +2335,22 @@
     rows.forEach((r) => {
       const b = bucket(r, t);
       counts[b] = (counts[b] || 0) + 1;
+      if (isSamples(r)) counts.samples = (counts.samples || 0) + 1;
       if (r.dept) depts[r.dept] = (depts[r.dept] || 0) + 1;
     });
     const sc = { short: 0, check: 0, ready: 0, uncommitted: 0 };
     if (stock) rows.forEach((r) => stock[r.so] && sc[stock[r.so].state]++);
     const stat = (type, value, label, n, bad) =>
       n && showStat(type, value)
-        ? '<span class="nsh-home-stat"><span class="nsh-home-stat-label">' + esc(label) + '</span><a href="#" class="nsh-stat' + (bad ? " nsh-stat-bad" : "") + (picked(type, value) ? " nsh-stat-on" : "") +
-          '" data-type="' + type + '" data-value="' + esc(value) + '">' + n + "</a></span>"
+        ? '<span class="nsh-home-stat"><span class="nsh-home-stat-label">' + esc(label) + '</span><a href="#" class="nsh-stat' + (bad ? " nsh-stat-bad" : "") + statClass(type, value) +
+          '"' + statTip(type, value) + ' data-type="' + type + '" data-value="' + esc(value) + '">' + n + "</a></span>"
         : "";
     const group = (html) => (html ? '<span class="nsh-home-group">' + html + "</span>" : "");
     cell.innerHTML =
       group(BUCKETS.map((b) => stat("bucket", b, LABELS[b], counts[b], b === "overdue")).join("")) +
       group(stock ? stat("stock", "short", "Stock short", sc.short, true) + stat("stock", "uncommitted", "Not committed", sc.uncommitted) + stat("stock", "ready", "Stock ready", sc.ready) + stat("stock", "check", "Stock to check", sc.check) : '<span class="nsh-home-stat"><span class="nsh-home-stat-label">Stock</span><span class="nsh-stat-zero">Checking...</span></span>') +
       (P.facts ? flagCounts(rows, stock).map((grp) => group(grp.map((x) => (x.wait ? "" : stat("flag", x.key, x.label, x.n, x.bad))).join(""))).join("") : "") +
+      group(MEMO_TAGS.map((tag) => stat("memo", tag, tag, rows.filter((r) => memoHas(r, tag)).length)).join("")) +
       group(Object.keys(depts).sort((a, b) => depts[b] - depts[a]).map((d) => stat("dept", d, d.split(" : ").pop(), depts[d])).join("")) +
       (filter ? '<a href="#" class="dottedlink nsh-home-all">Show all</a>' : "");
   }
@@ -1928,6 +2369,8 @@
   function applyHomeLayout(table) {
     const v = homeLayout();
     LAYOUTS.forEach((l) => table.classList.toggle("nsh-view-" + l[0], l[0] === v && v !== "normal"));
+    table.classList.toggle("nsh-dark-page", darkBehind(table));
+    table.classList.add("nsh-helper"); // row lines and hover box (content.css)
   }
   function addHomeViewField(wrap, table) {
     const right = wrap.querySelector(".nsh-home-right");
@@ -2086,7 +2529,15 @@
   }
 
   if (window.__nshStatsTest) {
-    Object.assign(window.__nshStatsTest, { dayOf, bucket, isSamples });
+    Object.assign(window.__nshStatsTest, { dayOf, bucket, isSamples, togglePick, picked, notPicked, statClass, showingText, filterLabel, keepFilter,
+      getFilter: () => filter, setFilter: (f) => (filter = f), passes: (r, stock, t) => {
+        // applyFilter without the page: does this row show?
+        const tr = { style: {}, textContent: r.text || "" };
+        const row = Object.assign({ tr }, r);
+        ROOT = { querySelectorAll: () => [] };
+        try { applyFilter([row], stock, t); } finally { ROOT = null; }
+        return tr.style.display !== "none";
+      } });
     return;
   }
   if (onHome) startHome();

@@ -24,14 +24,7 @@ function flash(tabId, text, color) {
   }, 3000);
 }
 
-// ---------- Off switch (27/11/2026) ----------
-// A remote off switch for every PC, kept on its own branch of the update repo (the
-// release on main is signed and never changes for this). switch.json = {"on": false}
-// turns every tool off: NetSuite pages are left exactly as NetSuite makes them, the Auto
-// Print button does nothing, and nothing is sent to AutoPrint. {"on": true} (or no file)
-// = normal. Checked when the browser starts, every 15 minutes, and when a NetSuite page
-// loads (at most every 5 minutes). If GitHub can't be reached, the last answer stands.
-// Flipped with plugin-switch.ps1 on the release PC.
+// ---------- Release channel state ----------
 const SWITCH_URL = "https://raw.githubusercontent.com/Jordan-Hn/NSH/switch/switch.json";
 let pluginOff = false;
 let switchCheckedAt = 0;
@@ -41,15 +34,9 @@ function setOff(off, save) {
   pluginOff = off;
   if (save) chrome.storage.local.set({ nshOff: off });
   if (off) {
-    chrome.action.setBadgeBackgroundColor({ color: "#777777" });
-    chrome.action.setBadgeText({ text: "OFF" });
-    chrome.action.setTitle({ title: "NetSuite Helper is turned off" });
-  } else {
-    chrome.action.getBadgeText({}).then((t) => {
-      if (t === "OFF") chrome.action.setBadgeText({ text: "" });
-      if (typeof showHelperState === "function") showHelperState();
-    });
-  }
+    chrome.action.setBadgeText({ text: "" });
+    chrome.action.setTitle({ title: "" });
+  } else if (typeof showHelperState === "function") showHelperState();
 }
 async function checkSwitch(force) {
   if (!force && Date.now() - switchCheckedAt < 5 * 60000) return;
@@ -83,7 +70,7 @@ let hostPort = null;
 let helperState = "unknown"; // running | stopped | missing
 
 function showHelperState() {
-  if (pluginOff) return; // the OFF badge stays while the switch is off
+  if (pluginOff) return;
   if (helperState === "running") {
     chrome.action.setBadgeText({ text: "" });
     chrome.action.setTitle({ title: DEFAULT_TITLE });
@@ -218,7 +205,7 @@ function askHost(msg, timeout) {
 }
 const SETTINGS_PAGE = chrome.runtime.getURL("settings.html");
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
-  if (!msg) return;
+  if (!msg || pluginOff) return;
   if (msg.type === "nsh-open-settings") {
     chrome.runtime.openOptionsPage();
     return;
@@ -527,7 +514,7 @@ async function slipHashFor(url) {
   return null;
 }
 chrome.action.onClicked.addListener(async (tab) => {
-  if (pluginOff) return flash(tab.id, "OFF", "#777777");
+  if (pluginOff) return;
   // The tidied packing slip / picking ticket (its viewer page, or the PDF tab it opens as).
   if (tab.url && (tab.url.startsWith(VIEWER) || tab.url.startsWith(BLOB_PREFIX))) {
     checkHelper();
@@ -613,7 +600,7 @@ chrome.downloads.onChanged.addListener(async (d) => {
 // From NetSuite pages (via content.js): save a PDF the page built to AutoPrint.
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (!msg || !/^nsh-autoprint(-url|-state)?$/.test(msg.type)) return;
-  if (pluginOff) return reply({ ok: false, error: "NetSuite Helper is turned off." });
+  if (pluginOff) return reply({ ok: false });
   const from = sender.tab && sender.tab.url;
   if (!from || !isAllowedSite(from)) {
     reply({ ok: false, error: "Not a NetSuite page." });
@@ -665,7 +652,7 @@ const isInvoicePage = (url) => {
 };
 chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   if (!msg || (msg.type !== "nsh-tab-open" && msg.type !== "nsh-tab-close")) return;
-  if (pluginOff && msg.type === "nsh-tab-open") return reply({ ok: false, error: "NetSuite Helper is turned off." });
+  if (pluginOff && msg.type === "nsh-tab-open") return reply({ ok: false });
   const from = sender.tab && sender.tab.url;
   if (!from || !isAllowedSite(from)) {
     reply({ ok: false, error: "Not a NetSuite page." });

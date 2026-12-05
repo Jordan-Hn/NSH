@@ -13,7 +13,6 @@
 
 (function () {
   "use strict";
-  // Off switch (27/11/2026): when NetSuite Helper is turned off, leave the page alone.
   try {
     if (localStorage.getItem("nshOff") === "1") return;
   } catch (e) {}
@@ -77,6 +76,23 @@
       return true;
     }
   };
+  // Settings sync (5/12/2026): ticking either box saves it and tells Settings straight away (it
+  // used to wait for Ship), and a change made in Settings shows in an open panel at once, so an
+  // old tick can't be saved back over it.
+  const SYNC_BOXES = { "nsh-ship-autoprint": [AP_KEY, "shipAutoPrint", autoPrintOn], "nsh-ship-toslips": [TO_SLIP_KEY, "toSlips", toSlipsOn] };
+  if (document.addEventListener) document.addEventListener("change", (e) => {
+    const b = e.target && SYNC_BOXES[e.target.id];
+    if (!b) return;
+    try {
+      localStorage.setItem(b[0], e.target.checked ? "1" : "0");
+      tellSettings(b[1], e.target.checked);
+    } catch (err) {}
+  }, true);
+  if (window.addEventListener) window.addEventListener("nsh-own-settings", () =>
+    Object.keys(SYNC_BOXES).forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.checked = SYNC_BOXES[id][2]();
+    }));
   // The Dry run tick box is only for testing (25/11/2026): hidden unless this browser has it
   // switched on. Alt+Shift+D on the Ship Orders page shows / hides it (remembered).
   const DRY_SHOW_KEY = "nshShowDryRun";
@@ -1849,7 +1865,7 @@
 
   function renderInput(text) {
     const panel = fill(
-      "Ship Orders (Pasted Tracker Rows)",
+      "Ship Orders",
       '<label class="nsh-label" for="nsh-ship-input">Rows from the CWS or Retail tracker</label>' +
         '<textarea id="nsh-ship-input" rows="6" placeholder="SO123456&#9;Customer name&#9;VIC&#9;CHILL&#9;&#9;3CTNS"></textarea>' +
         '<div class="nsh-wave-actions"><button type="button" id="nsh-ship-check">Check List</button></div>' +
@@ -1869,13 +1885,39 @@
     if (restore)
       restore.onclick = (e) => {
         e.preventDefault();
-        const job = loadJob();
-        if (!job) return;
-        const plans = restoreJob(job);
-        const work = plans.filter((p) => p.action === "ship");
-        const done = work.filter((p) => p.result === "done").length;
-        showFinished(plans, work, job.text, job.dry, true, (job.dry ? "Restored Dry Run" : "Restored Job: " + done + " of " + work.length + " done"));
+        showLastJob();
       };
+  }
+  function showLastJob() {
+    const job = loadJob();
+    if (!job) return false;
+    const plans = restoreJob(job);
+    const work = plans.filter((p) => p.action === "ship");
+    const done = work.filter((p) => p.result === "done").length;
+    showFinished(plans, work, job.text, job.dry, true, (job.dry ? "Restored Dry Run" : "Restored Job: " + done + " of " + work.length + " done"));
+    return true;
+  }
+  // Same as Bulk Waves (5/12/2026): opening the page goes straight back to the last job while
+  // it has something left to do (orders not finished or failed, paperwork not printed), so
+  // Retry Failed is one click. A job that's all done, or one put away with New List, opens on
+  // a blank list with "Last job... Restore it". Nothing ever carries on by itself.
+  // An unfinished job saved in the last few minutes may still be running in another tab, so
+  // that one only gets the Restore it link.
+  function leftToDo(job, now) {
+    if (!job || job.dry || job.dismissed) return false;
+    const unfinished = job.plans.some((p) => p.action === "ship" && (p.result === "" || p.result == null));
+    if (unfinished && (now || Date.now()) - (job.saved || 0) < 180000) return false;
+    return job.plans.some((p) => {
+      if (p.action !== "ship") return false;
+      if (p.result === "" || p.result == null || p.result === "failed") return true;
+      return p.result === "done" && (p.queuedNames || []).length > (p.printedNames || []).length;
+    });
+  }
+  function putAwayJob() {
+    try {
+      const j = JSON.parse(localStorage.getItem(JOB_KEY) || "null");
+      if (j && !j.dismissed) localStorage.setItem(JOB_KEY, JSON.stringify(Object.assign(j, { dismissed: true })));
+    } catch (e) {}
   }
 
   // Order number that opens the sales order in a new tab (24/11/2026), so the list stays put.
@@ -2464,7 +2506,10 @@
     });
     const retry = after.querySelector("#nsh-ship-retry");
     if (retry) retry.onclick = () => run(plans, work, text, dry);
-    after.querySelector("#nsh-ship-new").onclick = () => renderInput("");
+    after.querySelector("#nsh-ship-new").onclick = () => {
+      putAwayJob();
+      renderInput("");
+    };
     if (quiet) return;
     if (manualPdfs && manualPdfs.manual && manualPdfs.missed.length) alert("Ship orders: these couldn't go into the PDFs, so print them from NetSuite:\n\n" + manualPdfs.missed.join("\n"));
     const printProblems = work.filter((p) => p.printError);
@@ -2483,12 +2528,12 @@
   // ---------- start ----------
 
   if (window.__nshShipTest) {
-    Object.assign(window.__nshShipTest, { shortName, courierOfMethod, parseRows, methodFor, sleeveCode, pkgFor, sameCustomer, plan, pasteBack, family, stateFromPostcode, badState, stateCodeOf, fixState, canFill, filledLine, queuePrint, flushPrints, mergeForManual, restoreJob, chillCheck, suburbKey });
+    Object.assign(window.__nshShipTest, { shortName, courierOfMethod, parseRows, methodFor, sleeveCode, pkgFor, sameCustomer, plan, pasteBack, family, stateFromPostcode, badState, stateCodeOf, fixState, canFill, filledLine, queuePrint, flushPrints, mergeForManual, restoreJob, leftToDo, chillCheck, suburbKey });
     return;
   }
   // For checking the suburb/postcode rules against the live Chill list (read-only).
   window.__nshChillCheck = (city, zip, state) => chillCheck(city, zip, state, chillFind);
-  renderInput("");
+  if (!(leftToDo(loadJob()) && showLastJob())) renderInput("");
   // Read the shipping methods once a day for the Settings page's method boxes (one search).
   try {
     const old = JSON.parse(localStorage.getItem("nshShipMethodListAt") || "0");

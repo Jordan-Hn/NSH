@@ -15,7 +15,6 @@
 
 (function () {
   "use strict";
-  // Off switch (27/11/2026): when NetSuite Helper is turned off, leave the page alone.
   try {
     if (localStorage.getItem("nshOff") === "1") return;
   } catch (e) {}
@@ -50,6 +49,39 @@
   // Orders), so the page with the panel never moves. Each frame is one worker; the steps,
   // the shared run, the lock and the save order are the same as when they were tabs.
   const IN_FRAME = window.top !== window;
+  // Dry run tick box (5/12/2026, same as Ship Orders): hidden unless this browser has it on;
+  // Alt+Shift+D on the Wave Criteria page shows / hides it (the same remembered switch as Ship
+  // Orders'). A dry run commits nothing and ticks each order without saving (job.dry), like the
+  // nshWavesDryRun testing switch.
+  const DRY_SHOW_KEY = "nshShowDryRun";
+  const dryShown = () => {
+    try {
+      return localStorage.getItem(DRY_SHOW_KEY) === "1";
+    } catch (e) {
+      return false;
+    }
+  };
+  let runDry = false; // this page's run is a dry run (commit step, before the job exists)
+  if (!IN_FRAME && document.addEventListener)
+    document.addEventListener("keydown", (e) => {
+      if (!(e.altKey && e.shiftKey && !e.ctrlKey && (e.key === "D" || e.key === "d" || e.code === "KeyD"))) return;
+      e.preventDefault();
+      const on = !dryShown();
+      try {
+        if (on) localStorage.setItem(DRY_SHOW_KEY, "1");
+        else localStorage.removeItem(DRY_SHOW_KEY);
+      } catch (err) {}
+      const row = document.getElementById("nsh-wave-dry-row");
+      if (row) {
+        row.style.display = on ? "" : "none";
+        if (!on) row.querySelector("input").checked = false;
+      }
+      const note = document.createElement("div");
+      note.className = "nsh-toast nsh-show";
+      note.textContent = on ? "Dry run option shown" : "Dry run option hidden";
+      document.body.appendChild(note);
+      setTimeout(() => note.remove(), 1600);
+    });
   const FRAME_TAG = "nshwave:";
 
   // ---------- storage ----------
@@ -493,6 +525,7 @@
     const state = {}; // SO -> its ship-to state as the ticket code (VIC, NSW...), 2/12/2026
     const names = {}; // order -> customer (SO) or store (TO), shown like Ship Orders (2/12/2026)
     const entity = {}; // SO -> customer id, for the code guess (4/12/2026)
+    const zip = {}; // SO -> ship-to postcode, for the code guess (5/12/2026)
     if (typeof window.nlapiSearchRecord !== "function") return null;
     for (let i = 0; i < orders.length; i += 50) {
       const any = [];
@@ -505,7 +538,7 @@
           "transaction",
           null,
           [any, "AND", ["mainline", "is", "T"], "AND", ["type", "anyof", ["TrnfrOrd", "SalesOrd"]]],
-          [new window.nlobjSearchColumn("tranid"), new window.nlobjSearchColumn("transactionnumber"), new window.nlobjSearchColumn("transferlocation"), new window.nlobjSearchColumn("shipstate"), new window.nlobjSearchColumn("entity")]
+          [new window.nlobjSearchColumn("tranid"), new window.nlobjSearchColumn("transactionnumber"), new window.nlobjSearchColumn("transferlocation"), new window.nlobjSearchColumn("shipstate"), new window.nlobjSearchColumn("entity"), new window.nlobjSearchColumn("shipzip")]
         ) || [];
       res.forEach((r) => {
         const tranid = (r.getValue("tranid") || "").toUpperCase();
@@ -517,12 +550,13 @@
           else {
             state[tranid] = stateCode(r.getValue("shipstate"));
             entity[tranid] = r.getValue("entity") || "";
+            zip[tranid] = r.getValue("shipzip") || "";
           }
           names[tranid] = tranid.startsWith("TO") ? String(store[tranid] || "").replace(/^Stores\s*:\s*/i, "") : r.getText("entity") || "";
         }
       });
     }
-    return { tn: map, ids, loc: lookupLocations(ids), store, state, names, entity };
+    return { tn: map, ids, loc: lookupLocations(ids), store, state, names, entity, zip };
   }
 
   // ---------- code guess from history (4/12/2026) ----------
@@ -553,48 +587,67 @@
     });
     return out;
   }
+  // Recent shipments count more (5/12/2026: older ones may be an old delivery method):
+  // each one's weight halves every waveGuessRecent days (0 = all count the same). And the
+  // customer's shipments to this order's postcode come first when there are enough of them
+  // (some customers have several addresses; postcode, not the street, as street lines get
+  // fixed by hand when they break the couriers).
+  function pickGuess(list, opts) {
+    const o = opts || {};
+    const minN = o.minN || 1;
+    const half = o.half || 0;
+    const now = o.now || Date.now();
+    const zip = String(o.zip || "").trim();
+    const here = zip ? list.filter((x) => String(x.zip || "").trim() === zip) : [];
+    const pool = o.samePlace !== false && here.length >= minN ? here : list;
+    const score = {};
+    const count = {};
+    pool.forEach((x) => {
+      if (!x.code) return;
+      const age = Math.max(0, (now - (x.day || now)) / 86400000);
+      const w = half ? Math.pow(0.5, age / half) : 1;
+      score[x.code] = (score[x.code] || 0) + w;
+      count[x.code] = (count[x.code] || 0) + 1;
+    });
+    const best = Object.keys(score).sort((a, b) => score[b] - score[a] || count[b] - count[a])[0];
+    if (!best || count[best] < minN) return null;
+    return { code: best, n: count[best], of: pool.length, place: pool === here };
+  }
   function guessCodes(found, pasted) {
     const out = {};
     if (!setting("waveGuess", true) || !found || typeof window.nlapiSearchRecord !== "function") return out;
     const months = Math.min(36, Math.max(1, Number(setting("waveGuessMonths", 12)) || 12));
     const minN = Math.max(1, Number(setting("waveGuessMin", 2)) || 2);
+    const half = Math.max(0, Number(setting("waveGuessRecent", 90)) || 0);
+    const samePlace = setting("waveGuessPlace", true) !== false;
     const ent = found.entity || {};
     const want = Object.keys(ent).filter((o) => ent[o] && !(pasted || {})[o]);
     const ents = [...new Set(want.map((o) => ent[o]))];
-    const counts = {}; // customer -> { method: shipments }
-    for (let i = 0; i < ents.length; i += 40) {
+    const byMethod = methodCodes();
+    const hist = {}; // customer -> [{ code (method's code; CHILL kept as is), day, zip }]
+    for (let i = 0; i < ents.length; i += 10) {
       const res =
         window.nlapiSearchRecord(
           "itemfulfillment",
           null,
-          [["entity", "anyof", ents.slice(i, i + 40)], "AND", ["mainline", "is", "T"], "AND", ["trandate", "onorafter", "daysago" + Math.round(months * 30.4)], "AND", ["shipmethod", "noneof", "@NONE@"]],
-          [new window.nlobjSearchColumn("entity", null, "group"), new window.nlobjSearchColumn("shipmethod", null, "group"), new window.nlobjSearchColumn("internalid", null, "count")]
+          [["entity", "anyof", ents.slice(i, i + 10)], "AND", ["mainline", "is", "T"], "AND", ["trandate", "onorafter", "daysago" + Math.round(months * 30.4)], "AND", ["shipmethod", "noneof", "@NONE@"]],
+          [new window.nlobjSearchColumn("entity"), new window.nlobjSearchColumn("shipmethod"), new window.nlobjSearchColumn("trandate").setSort(true), new window.nlobjSearchColumn("shipzip")]
         ) || [];
       res.forEach((r) => {
-        const e = r.getValue("entity", null, "group");
-        const m = r.getValue("shipmethod", null, "group");
-        const n = Number(r.getValue("internalid", null, "count")) || 0;
-        if (!e || !m || !n) return;
-        (counts[e] = counts[e] || {})[m] = ((counts[e] || {})[m] || 0) + n;
+        const e = r.getValue("entity");
+        if (!e) return;
+        const d = window.nlapiStringToDate ? window.nlapiStringToDate(r.getValue("trandate")) : null;
+        (hist[e] = hist[e] || []).push({ code: byMethod[r.getValue("shipmethod")] || "", day: d ? d.getTime() : 0, zip: r.getValue("shipzip") || "" });
       });
     }
-    const byMethod = methodCodes();
     want.forEach((o) => {
-      const c = counts[ent[o]];
-      if (!c) return;
-      const byCode = {};
-      let total = 0;
-      Object.keys(c).forEach((m) => {
-        total += c[m];
-        let code = byMethod[m];
-        if (code === "CHILL") code = (found.state || {})[o] || "";
-        if (code) byCode[code] = (byCode[code] || 0) + c[m];
-      });
-      const best = Object.keys(byCode).sort((a, b) => byCode[b] - byCode[a])[0];
-      if (best && byCode[best] >= minN) out[o] = { code: best, n: byCode[best], of: total };
+      const list = (hist[ent[o]] || []).map((x) => Object.assign({}, x, { code: x.code === "CHILL" ? (found.state || {})[o] || "" : x.code }));
+      const g = pickGuess(list, { minN, half, samePlace, zip: (found.zip || {})[o] });
+      if (g) out[o] = g;
     });
     return out;
   }
+
 
   // Which warehouse each order is waved at. Sales orders: where their stock lines
   // are (the header can say KBH while the lines are at Warehouses : Online,
@@ -758,7 +811,7 @@
   // Commits each order in turn, then checks NetSuite again (the commit can take a moment).
   // -> { order: note } for anything still not fully committed.
   async function commitOrders(orders, ids, say) {
-    const dry = localStorage.getItem("nshWavesDryRun") === "1";
+    const dry = runDry || localStorage.getItem("nshWavesDryRun") === "1";
     const notes = {};
     for (let k = 0; k < orders.length; k++) {
       const o = orders[k];
@@ -1242,8 +1295,9 @@
       return goToCriteria();
     }
 
-    // Testing switch: localStorage.nshWavesDryRun = "1" stops here without saving.
-    if (localStorage.getItem("nshWavesDryRun") === "1") {
+    // Dry run (the tick box, job.dry) or the testing switch nshWavesDryRun = "1": stop here
+    // without saving.
+    if ((readJob() || {}).dry || localStorage.getItem("nshWavesDryRun") === "1") {
       clearInterval(heartbeat);
       await record(s, "skipped", "", "Dry run: ticked and ready, not saved");
       clearOrder(s);
@@ -1374,9 +1428,18 @@
   }
 
   // quiet = don't show the end-of-run pop-up (helper tabs).
+  // Same as Ship Orders (5/12/2026): opening the page shows the last batch only while it has
+  // something left to do (stopped with orders left, or errors with no wave); a running batch
+  // always shows. A batch that's all done, or put away with New List, opens on a blank list
+  // with "Last job... Restore it". Once open, a batch that finishes still shows its results.
+  let firstDraw = true;
+  let showLast = false;
+  const waveLeft = (job) => job.items.some((x) => x.state === "pending" || ACTIVE.includes(x.state) || (x.state === "error" && !x.wave));
   async function renderPanel(quiet) {
     if (IN_FRAME) return;
     const panel = getPanel();
+    const opening = firstDraw;
+    firstDraw = false;
     let job = readJob();
     if (job && !job.stopped && !isFinished(job)) {
       const problem = await updateJob((j) => (j ? cleanupStale(j, "", Date.now(), waveForOrder) : ""));
@@ -1385,6 +1448,8 @@
     }
     if (!job) return renderInput(panel);
     if (!job.stopped && !isFinished(job)) return renderRunning(panel, job);
+    if (!showLast && (job.dismissed || (opening && !waveLeft(job)))) return renderInput(panel);
+    showLast = false;
     renderResults(panel, job);
     if (!job.alerted && !quiet) {
       const issues = await updateJob((j) => {
@@ -1410,10 +1475,19 @@
       '<label class="nsh-label" for="nsh-wave-input">TO or SO numbers</label>' +
         '<textarea id="nsh-wave-input" rows="6" placeholder="TO12345&#10;SO123456&#10;800012345"></textarea>' +
         '<div class="nsh-wave-actions"><button type="button" id="nsh-wave-check">Check List</button></div>' +
-        '<div id="nsh-wave-confirm"></div>'
+        '<div id="nsh-wave-confirm"></div>' +
+        lastJobOffer()
     );
     const ta = panel.querySelector("#nsh-wave-input");
+    const restore = panel.querySelector("#nsh-wave-restore");
+    if (restore)
+      restore.onclick = (e) => {
+        e.preventDefault();
+        showLast = true;
+        updateJob((j) => j && delete j.dismissed).then(() => renderPanel(true));
+      };
     panel.querySelector("#nsh-wave-check").onclick = (e) => {
+      if (restore) (restore.closest("p") || restore).remove(); // a new list replaces the old job
       const box = panel.querySelector("#nsh-wave-confirm");
       let conv = null;
       try {
@@ -1544,6 +1618,7 @@
             (found_.length
               ? delBoxes(printing, dels, found.store) +
                 '<label class="nsh-print-stamp"><input type="checkbox" id="nsh-wave-autoprint"' + (localStorage.getItem("nshWavesAutoPrint") === "1" ? " checked" : "") + "> Send the ticked picking tickets to AutoPrint when the waves are done</label>" +
+                '<label class="nsh-print-stamp" id="nsh-wave-dry-row"' + (dryShown() ? "" : ' style="display:none"') + '><input type="checkbox" id="nsh-wave-dry"> Dry run (tick each order in, no commit or save)</label>' +
                 '<div class="nsh-wave-actions"><button type="button" class="nsh-primary" id="nsh-wave-go"' + (waving.length ? "" : " disabled") + ">" + (committing.filter((o) => waveTick.has(o)).length ? "Commit and " : "") + "Create " +
                 waving.length + " Wave" + (waving.length === 1 ? "" : "s") + "</button></div>" +
                 '<p id="nsh-wave-commit-status" class="nsh-wave-hint"></p>' 
@@ -1605,6 +1680,8 @@
                 return renderPanel();
               }
               go.disabled = true;
+              const dryBox = box.querySelector("#nsh-wave-dry");
+              runDry = !!(dryShown() && dryBox && dryBox.checked);
               // Commit first (4/12/2026), one order at a time, then wave as usual.
               const toCommit = found_.filter((o) => waveTick.has(o) && commitOn(o));
               if (toCommit.length) {
@@ -1632,7 +1709,7 @@
                 const autoPrint = !!(box.querySelector("#nsh-wave-autoprint") || {}).checked;
                 writeJob(Object.assign(buildJob(parsed, tn, found.ids, skip, already, leftOut), {
                   loc: found.loc || {}, autoPrint, printState: "", del: readDels(), store: found.store || {}, state: found.state || {}, names: found.names || {}, guess: found.guess || {},
-                  print, codes: Object.assign({}, codePick),
+                  print, codes: Object.assign({}, codePick), dry: runDry,
                 }));
                 return true;
               });
@@ -1705,6 +1782,11 @@
       window.postMessage({ nshSetting: 1, key, value }, location.origin);
     } catch (e) {}
   };
+  // A change made in Settings shows in an open panel at once (5/12/2026).
+  window.addEventListener("nsh-own-settings", () => {
+    const el = document.getElementById("nsh-wave-autoprint");
+    if (el) el.checked = localStorage.getItem("nshWavesAutoPrint") === "1";
+  });
   // Print column (2/12/2026, like Ship Orders' Ship box): every order NetSuite found can get a
   // ticket once it's not being worked on. Waved ones start ticked; the rest start unticked and,
   // ticked, print with NO WAVE (or the wave they already had). job.print = { order: true|false }.
@@ -1938,29 +2020,68 @@
     if (t && status) status.textContent = t.done.length + " picking tickets ready, in list order.";
     return t && t.url;
   }
+  // Duplicate tickets (5/12/2026, after the 4/12 fix): every send, automatic or the button, is
+  // claimed in the shared run first, so a second press, frame or tab can't start another while
+  // one is going; the button stays off until AutoPrint answers (it came back on once the PDF was
+  // built); a failed send is marked "failed" instead of "", which had started the automatic send
+  // again on the next redraw; the button's own sends are recorded too, so pressing it again asks.
   async function sendTickets(orders, status, btn, auto) {
-    const t = await buildTickets(orders, status, btn);
-    if (!t) {
-      if (auto) await updateJob((j) => j && (j.printState = "")).then(() => renderPanel(true));
-      return;
-    }
-    if (status) status.textContent = "Sending " + t.done.length + " tickets to AutoPrint...";
-    const res = await window.__nshTickets.sendToAutoPrint(t.bytes, "PickingTickets_Waves_" + t.done.length + ".pdf");
-    if (res.ok) {
-      if (status) status.textContent = t.done.length + " picking tickets sent to AutoPrint (page printer). If nothing prints, check the AutoPrint helper is running.";
-      if (auto) {
-        await updateJob((j) => j && (j.printState = "done"));
-        renderPanel(true); // the button and message follow (the panel may have been redrawn meanwhile)
+    const key = orders.join(",");
+    if (!auto) {
+      const mine = await updateJob((j) => {
+        if (!j) return true;
+        if (autoSending(j)) return false;
+        j.printState = "printing";
+        j.printAt = Date.now();
+        return true;
+      });
+      if (!mine) {
+        if (status) status.textContent = "The picking tickets are already being sent to AutoPrint.";
+        return;
       }
-    } else {
-      if (status) status.textContent = "Couldn't send to AutoPrint: " + res.error;
-      alert("Bulk waves: couldn't send the tickets to AutoPrint.\n\n" + res.error + "\n\nUse Print Tickets instead.");
-      if (auto) await updateJob((j) => j && (j.printState = "")).then(() => renderPanel(true));
+    }
+    const finish = async (state) => {
+      await updateJob((j) => {
+        if (!j) return;
+        j.printState = state;
+        if (state === "done") {
+          j.printKey = key;
+          j.printedAt = Date.now();
+        }
+      });
+      renderPanel(true); // the button and message follow (the panel may have been redrawn meanwhile)
+    };
+    if (btn) btn.disabled = true;
+    try {
+      const t = await buildTickets(orders, status, null);
+      if (!t) return await finish("failed");
+      await updateJob((j) => j && j.printState === "printing" && (j.printAt = Date.now())); // a long build isn't "given up"
+      if (status) status.textContent = "Sending " + t.done.length + " tickets to AutoPrint...";
+      const res = await window.__nshTickets.sendToAutoPrint(t.bytes, "PickingTickets_Waves_" + t.done.length + ".pdf");
+      if (res.ok) {
+        if (status) status.textContent = t.done.length + " picking tickets sent to AutoPrint (page printer). If nothing prints, check the AutoPrint helper is running.";
+        await finish("done");
+      } else {
+        if (status) status.textContent = "Couldn't send to AutoPrint: " + res.error;
+        alert("Bulk waves: couldn't send the tickets to AutoPrint.\n\n" + res.error + "\n\nCheck the printer before sending again: some may have printed. Or use Print Tickets.");
+        await finish("failed");
+      }
+    } finally {
+      if (btn) btn.disabled = false;
     }
   }
 
   // The automatic ticket send is under way (given up on after 3 minutes, e.g. the tab closed).
   const autoSending = (job) => job.printState === "printing" && Date.now() - (job.printAt || 0) < 180000;
+  // "Last job (5 Dec 1:20 pm): 12 orders, 11 done. Restore it", worded as Ship Orders'.
+  function lastJobOffer() {
+    const job = readJob();
+    if (!job || !job.items || !job.items.length || (!job.stopped && !isFinished(job))) return "";
+    const d = new Date(job.created || Date.now());
+    const when = d.toLocaleDateString("en-AU", { day: "numeric", month: "short" }) + " " + d.toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit" });
+    const n = job.items.length;
+    return '<p class="nsh-ship-restore">Last job (' + esc(when) + "): " + n + " order" + (n > 1 ? "s" : "") + ", " + doneCount(job) + ' done. <a href="#" class="dottedlink" id="nsh-wave-restore">Restore it</a></p>';
+  }
   function renderResults(panel, job) {
     panelMode = "results";
     const waveOf = copyWaves(job);
@@ -1970,7 +2091,7 @@
     const problems = job.items.filter((x) => x.state === "skipped" || x.state === "error" || x.note === "Out of order").length;
     fill(
       panel,
-      "Bulk Waves: " + (job.stopped ? "Stopped" : "Done"),
+      "Bulk Waves: " + (job.dry ? "Dry Run " : "") + (job.stopped ? "Stopped" : "Done"),
       (job.stopped && job.stopReason ? '<p class="nsh-wave-warn">' + esc(job.stopReason) + "</p>" : "") +
       "<p>" + doneCount(job) + " of " + job.items.length + " waves created." +
       (problems ? ' <span class="nsh-wave-warn">' + problems + " to check (red).</span>" : "") +
@@ -1981,7 +2102,7 @@
       (job.stopped && remaining ? '<button type="button" class="nsh-primary" id="nsh-wave-resume">Resume (' + remaining + " Left)</button>" : "") +
       '<button type="button"' + (job.stopped && remaining ? "" : ' class="nsh-primary"') + ' id="nsh-wave-copy">Copy Wave Numbers</button>' +
       '<button type="button" id="nsh-wave-copy-both">Copy Orders + Waves</button>' +
-      '<button type="button" id="nsh-wave-new">New Batch</button></div>' +
+      '<button type="button" id="nsh-wave-new">New List</button></div>' +
       (job.all.some((o) => canPrint(job, o))
         ? '<div class="nsh-wave-actions">' +
           (autoSending(job)
@@ -1991,7 +2112,7 @@
           '<button type="button" id="nsh-wave-tickets-open">Open Tickets PDF</button></div>' +
           '<div id="nsh-wave-dels">' + delBoxes(ticketOrders, job.del, job.store) + "</div>" +
           '<p class="nsh-wave-hint" id="nsh-wave-print-status">' +
-          (job.printState === "done" ? "Picking tickets were sent to AutoPrint." : autoSending(job) ? "Sending the picking tickets to AutoPrint..." : "") +
+          (job.printState === "done" ? "Picking tickets were sent to AutoPrint." : autoSending(job) ? "Sending the picking tickets to AutoPrint..." : job.printState === "failed" ? "The picking tickets didn't reach AutoPrint. Check the printer, then send them again if needed." : "") +
           "</p>"
         : "")
     );
@@ -2033,7 +2154,8 @@
     ticketBtn("#nsh-wave-tickets-auto", (b) => {
       const j = readJob() || job;
       if (autoSending(j)) return;
-      if (j.printState === "done" && !confirm("These picking tickets were already sent to AutoPrint. Send them again?")) return;
+      // Same tickets as last time (an older run has no printKey: treat it as the same).
+      if (j.printState === "done" && (!j.printKey || j.printKey === ticketOrders.join(",")) && !confirm("These picking tickets were already sent to AutoPrint. Send them again?")) return;
       sendTickets(ticketOrders, status, b);
     });
     ticketBtn("#nsh-wave-tickets-print", async (b) => {
@@ -2055,8 +2177,9 @@
         if (mine) sendTickets(ticketOrders, status, null, true);
       });
     }
-    panel.querySelector("#nsh-wave-new").onclick = () => {
-      writeJob(null);
+    // New List puts the batch away (kept for Restore it) instead of deleting it (5/12/2026).
+    panel.querySelector("#nsh-wave-new").onclick = async () => {
+      await updateJob((j) => j && (j.dismissed = true));
       writeSess(null);
       renderInput(panel);
     };
@@ -2164,7 +2287,7 @@
   // Test hook (only when a test sets it up before this script runs).
   if (window.__nshWavesTest) {
     Object.assign(window.__nshWavesTest, {
-      parseOrders, buildJob, claimNext, canSave, earlierPending, cleanupStale, finalIssues, isFinished, helpersFor, resultsTable, codeSelect, codeHtml, guessCodes, methodCodes, pickedCode, stateCode, canPrint, printTicked, ticketList, copyWaves,
+      parseOrders, buildJob, claimNext, canSave, earlierPending, cleanupStale, finalIssues, isFinished, helpersFor, resultsTable, waveLeft, lastJobOffer, codeSelect, codeHtml, guessCodes, pickGuess, methodCodes, pickedCode, stateCode, canPrint, printTicked, ticketList, copyWaves,
       STALE_MS, CLAIM_STALE_MS, READY_STALE_MS, SAVE_STALE_MS,
     });
     return;

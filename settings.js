@@ -2,7 +2,7 @@
 // (chrome.storage.local "nshSettings"); content.js copies them into NetSuite pages so the
 // tools can read them. Printers and copies are AutoPrint's own settings on this PC
 // (autoprint\settings.ini), read and saved through the AutoPrint host.
-(function () {
+function buildPage() {
   "use strict";
 
   // Defaults = how the tools worked before there were settings. Keep in step with the
@@ -33,14 +33,17 @@
     stamps: null, // filled in from DEFAULT_STAMPS (or the old on/off switches) when the page opens
     delFormat: "d/m",
     pendingView: "normal",
+    onlineView: "normal",
     stockLabel: "both",
     overdueGrace: 0,
-    samplesSection: true,
     tomorrowSection: true,
     soonDays: 0,
+    memoTags: "MULTIDROP",
     waveGuess: true,
     waveGuessMonths: 12,
     waveGuessMin: 2,
+    waveGuessRecent: 90,
+    waveGuessPlace: true,
     summaryHide: {},
     searchPages: [],
     shortcuts: null,
@@ -599,6 +602,14 @@
     setTimeout(() => URL.revokeObjectURL(a.href), 5000);
   };
   $("#import").onclick = () => $("#import-file").click();
+  // Every setting back to how the plugin comes (5/12/2026). Printers aren't settings here
+  // (they're in AutoPrint), so they stay. Export first to keep a copy.
+  $("#reset-all").onclick = () => {
+    if (!confirm("Put every setting on this computer back to the default?\n\nPrinters stay as they are. Use Export settings first if you want a copy of the current ones.")) return;
+    const set = JSON.parse(JSON.stringify(DEFAULTS));
+    set.rev = Date.now();
+    chrome.storage.local.set({ nshSettings: set }, () => location.reload());
+  };
   $("#import-file").onchange = async (e) => {
     const f = e.target.files[0];
     e.target.value = "";
@@ -623,7 +634,7 @@
 
   // A choice changed on a tool's page while this page is open (3/12/2026): show it, and keep it,
   // so a save here doesn't put the old value back.
-  const PAGE_KEYS = ["shipAutoPrint", "wavesAutoPrint", "toSlips", "pendingView", "stockLabel"];
+  const PAGE_KEYS = ["shipAutoPrint", "wavesAutoPrint", "toSlips", "pendingView", "onlineView", "stockLabel"];
   chrome.storage.onChanged.addListener((c, area) => {
     const n = area === "local" && c.nshSettings && c.nshSettings.newValue;
     if (!n || String(n.rev || "") === String(S.rev || "")) return;
@@ -712,4 +723,12 @@
   };
   window.addEventListener("scroll", markNav, { passive: true });
   markNav();
-})();
+}
+chrome.storage.local.get("nshOff", (v) => {
+  if (v && v.nshOff) return void (document.body.textContent = "");
+  document.body.style.visibility = "";
+  buildPage();
+});
+chrome.storage.onChanged.addListener((c, area) => {
+  if (area === "local" && c.nshOff && c.nshOff.newValue) document.body.textContent = "";
+});

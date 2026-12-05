@@ -11,7 +11,6 @@
 
 (function () {
   "use strict";
-  // Off switch (27/11/2026): when NetSuite Helper is turned off, leave the page alone.
   try {
     if (localStorage.getItem("nshOff") === "1") return;
   } catch (e) {}
@@ -498,17 +497,98 @@
 
   let lastPdfUrl = null;
 
+  // Last job (5/12/2026, same as Ship Orders and Bulk Waves): the list, each ticket's result and
+  // the stamps are kept in this browser (not the PDF, it's too big). Opening the page goes back
+  // to it while a ticket failed or wasn't started; otherwise a blank list with "Restore it".
+  // New List puts it away. Getting the tickets again is safe: they're already marked printed.
+  const LAST_KEY = "nshBulkPrintLastJob";
+  function saveLast(job) {
+    try {
+      localStorage.setItem(LAST_KEY, JSON.stringify(job));
+    } catch (e) {}
+  }
+  function loadLast() {
+    try {
+      const j = JSON.parse(localStorage.getItem(LAST_KEY) || "null");
+      return j && Array.isArray(j.rows) && j.rows.length ? j : null;
+    } catch (e) {
+      return null;
+    }
+  }
+  const printLeft = (job) => !!job && !job.dismissed && job.rows.some((r) => r.state !== "ok");
+  function putAwayLast() {
+    const j = loadLast();
+    if (j && !j.dismissed) saveLast(Object.assign(j, { dismissed: true }));
+  }
+  const whenText = (t) => {
+    const d = new Date(t || Date.now());
+    return d.toLocaleDateString("en-AU", { day: "numeric", month: "short" }) + " " + d.toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit" });
+  };
+  function lastOffer() {
+    const j = loadLast();
+    if (!j) return "";
+    const ok = j.rows.filter((r) => r.state === "ok").length;
+    return '<p class="nsh-ship-restore">Last job (' + esc(whenText(j.saved)) + "): " + j.rows.length + " ticket" + (j.rows.length > 1 ? "s" : "") + ", " + ok + ' done. <a href="#" class="dottedlink" id="nsh-print-restore">Restore it</a></p>';
+  }
+  function showLast() {
+    const j = loadLast();
+    if (!j) return false;
+    if (j.dismissed) saveLast(Object.assign(j, { dismissed: false }));
+    const ok = j.rows.filter((r) => r.state === "ok").length;
+    fill(
+      "Bulk Print: Restored Job, " + ok + " of " + j.rows.length + " ready",
+      '<table class="nsh-wave-table"><tr><th>Order</th><th></th></tr>' +
+        j.rows.map((r) => '<tr class="' + (r.state === "failed" ? "nsh-wave-bad" : r.state === "ok" ? "" : "nsh-wave-wait") + '"><td>' + esc(r.order) + "</td><td>" + esc(r.note || r.state) + "</td></tr>").join("") +
+        "</table>" +
+        '<div class="nsh-wave-actions"><button type="button" class="nsh-primary" id="nsh-print-again">Get Tickets Again</button>' +
+        '<button type="button" id="nsh-print-new">New List</button></div>'
+    );
+    const panel = getPanel();
+    panel.querySelector("#nsh-print-again").onclick = (e) => {
+      e.target.disabled = true;
+      e.target.textContent = "Checking...";
+      setTimeout(() => {
+        let info = null;
+        try {
+          info = lookup(j.orders);
+        } catch (err) {}
+        if (!info) {
+          e.target.disabled = false;
+          e.target.textContent = "Get Tickets Again";
+          alert("Bulk print: couldn't look the orders up in NetSuite. Refresh the page and try again.");
+          return;
+        }
+        build(j.orders.filter((o) => info[o]), info, j.text, j.stamps);
+      }, 30);
+    };
+    panel.querySelector("#nsh-print-new").onclick = () => {
+      putAwayLast();
+      renderInput("");
+    };
+    return true;
+  }
+
   function renderInput(text) {
     const panel = fill(
-      "Bulk Print (Pasted List)",
+      "Bulk Print",
       '<label class="nsh-label" for="nsh-print-input">TO or SO numbers</label>' +
         '<textarea id="nsh-print-input" rows="6" placeholder="TO12345&#10;TO12346&#10;SO123456"></textarea>' +
         '<div class="nsh-wave-actions"><button type="button" id="nsh-print-check">Check List</button></div>' +
-        '<div id="nsh-print-confirm"></div>'
+        '<div id="nsh-print-confirm"></div>' +
+        lastOffer()
     );
     const ta = panel.querySelector("#nsh-print-input");
     if (text) ta.value = text;
-    panel.querySelector("#nsh-print-check").onclick = () => checkList(ta.value);
+    const restore = panel.querySelector("#nsh-print-restore");
+    if (restore)
+      restore.onclick = (e) => {
+        e.preventDefault();
+        showLast();
+      };
+    panel.querySelector("#nsh-print-check").onclick = () => {
+      if (restore) (restore.closest("p") || restore).remove(); // a new list replaces the old job
+      checkList(ta.value);
+    };
     return panel;
   }
 
@@ -663,6 +743,8 @@
       return;
     }
     const rows = orders.map((o) => ({ order: o, state: "waiting", note: "" }));
+    const keep = () => saveLast({ saved: Date.now(), text, orders, stamps, rows: rows.map((r) => ({ order: r.order, state: r.state, note: r.note })) });
+    keep();
     const draw = (title, extra) => {
       fill(
         title,
@@ -695,15 +777,20 @@
             (done.length ? "\n\nThese tickets were already fetched (and marked printed): " + done.join(", ") + ". You can still print them." : "")
         );
         rows.slice(k + 1).forEach((x) => (x.note = "Not started"));
+        keep();
         break;
       }
+      keep();
       await sleep(100);
     }
 
     const okCount = parts.length;
     if (!okCount) {
       draw("Bulk Print: Stopped", '<div class="nsh-wave-actions"><button type="button" id="nsh-print-new">New List</button></div>');
-      getPanel().querySelector("#nsh-print-new").onclick = () => renderInput(text);
+      getPanel().querySelector("#nsh-print-new").onclick = () => {
+        putAwayLast();
+        renderInput(text);
+      };
       return;
     }
 
@@ -730,12 +817,17 @@
     );
     const panel = getPanel();
     const status = panel.querySelector("#nsh-print-status");
+    // Pressing it again after a good send asks first (5/12/2026, duplicate tickets).
+    let sent = false;
     panel.querySelector("#nsh-print-auto").onclick = async (e) => {
+      if (e.target.disabled) return;
+      if (sent && !confirm("These picking tickets were already sent to AutoPrint. Send them again?")) return;
       e.target.disabled = true;
       status.textContent = "Sending to AutoPrint...";
       const res = await sendToAutoPrint(pdfBytes, "PickingTickets_" + okCount + ".pdf");
       e.target.disabled = false;
       if (res.ok) {
+        sent = true;
         status.textContent = "Sent to AutoPrint. It should print on the page printer in a few seconds. If nothing prints, check the AutoPrint helper is running.";
       } else {
         status.textContent = "Couldn't send to AutoPrint: " + res.error;
@@ -743,7 +835,10 @@
       }
     };
     panel.querySelector("#nsh-print-print").onclick = () => printPdf(lastPdfUrl);
-    panel.querySelector("#nsh-print-new").onclick = () => renderInput("");
+    panel.querySelector("#nsh-print-new").onclick = () => {
+      putAwayLast();
+      renderInput("");
+    };
   }
 
   // Hand the PDF to the extension (via content.js), which saves it into
@@ -852,8 +947,10 @@
       prefill = localStorage.getItem(PREFILL_KEY) || "";
       localStorage.removeItem(PREFILL_KEY);
     } catch (e) {}
-    renderInput(prefill);
-    if (prefill) checkList(prefill);
+    if (prefill) {
+      renderInput(prefill);
+      checkList(prefill);
+    } else if (!(printLeft(loadLast()) && showLast())) renderInput("");
   }
 
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", main);

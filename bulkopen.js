@@ -7,7 +7,6 @@
 
 (function () {
   "use strict";
-  // Off switch (27/11/2026): when NetSuite Helper is turned off, leave the page alone.
   try {
     if (localStorage.getItem("nshOff") === "1") return;
   } catch (e) {}
@@ -200,13 +199,13 @@
     p.id = "nsh-open-panel";
     p.className = "nsh-wave-panel";
     p.innerHTML =
-      '<div class="nsh-fg-title" role="button" aria-expanded="true"><span class="nsh-chevron"></span><span class="nsh-fg-text">Bulk Open (New Tabs)</span></div>' +
+      '<div class="nsh-fg-title" role="button" aria-expanded="true"><span class="nsh-chevron"></span><span class="nsh-fg-text">Bulk Open</span></div>' +
       '<div class="nsh-fg-body">' +
       '<label class="nsh-label" for="nsh-open-input">Any numbers, codes or names</label>' +
       '<textarea id="nsh-open-input" rows="4" placeholder="TO12345&#10;SO123456"></textarea>' +
       '<div class="nsh-wave-actions"><button type="button" class="nsh-primary" id="nsh-open-go">Open in Tabs</button>' +
       '<button type="button" id="nsh-open-rows">Copy Tracker Rows</button></div>' +
-      '<div id="nsh-open-result"></div></div>';
+      '<div id="nsh-open-result"></div>' + lastOffer() + '</div>';
     p.querySelector(".nsh-fg-title").onclick = () => p.classList.toggle("nsh-collapsed");
     // From the Ship Orders shortcut: start folded so only that tool shows (4/12/2026).
     if (location.hash === "#nsh-ship-panel") p.classList.add("nsh-collapsed");
@@ -215,7 +214,12 @@
     const anchor = ship || document.querySelector(".uir-page-title") || document.body.firstChild;
     anchor.parentNode.insertBefore(p, anchor.nextSibling);
     foldSearchForm(p);
-    p.querySelector("#nsh-open-go").onclick = () => openAll(p);
+    p.querySelector("#nsh-open-go").onclick = () => {
+      const offer = p.querySelector(".nsh-open-last");
+      if (offer) offer.remove(); // a new list replaces the old job
+      openAll(p);
+    };
+    wireRestore(p);
     const rowsBtn = p.querySelector("#nsh-open-rows");
     rowsBtn.onclick = () => copyRows(p, rowsBtn);
     return p;
@@ -328,6 +332,45 @@
     rows.copy(btn);
   }
 
+  // Last job (5/12/2026, same as the other tools): the pasted list and what happened are kept in
+  // this browser. Opening the page shows "Last job... Restore it" (puts the list and the result
+  // back, nothing opens by itself); if the browser blocked tabs last time, it's restored straight
+  // away so they can be opened again.
+  const LAST_KEY = "nshBulkOpenLastJob";
+  function loadLast() {
+    try {
+      const j = JSON.parse(localStorage.getItem(LAST_KEY) || "null");
+      return j && j.text ? j : null;
+    } catch (e) {
+      return null;
+    }
+  }
+  function lastOffer() {
+    const j = loadLast();
+    if (!j) return "";
+    const d = new Date(j.saved || Date.now());
+    const when = d.toLocaleDateString("en-AU", { day: "numeric", month: "short" }) + " " + d.toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit" });
+    return '<p class="nsh-ship-restore nsh-open-last">Last job (' + esc(when) + "): " + j.found + " to open, " + (j.found - j.blocked) + ' opened. <a href="#" class="dottedlink" id="nsh-open-restore">Restore it</a></p>';
+  }
+  function restoreLast(p) {
+    const j = loadLast();
+    if (!j) return;
+    p.querySelector("#nsh-open-input").value = j.text;
+    p.querySelector("#nsh-open-result").innerHTML = j.html || "";
+    const offer = p.querySelector(".nsh-open-last");
+    if (offer) offer.remove();
+  }
+  function wireRestore(p) {
+    const a = p.querySelector("#nsh-open-restore");
+    if (a)
+      a.onclick = (e) => {
+        e.preventDefault();
+        restoreLast(p);
+      };
+    const j = loadLast();
+    if (j && j.blocked && !j.dismissed) restoreLast(p);
+  }
+
   function openAll(p) {
     const box = p.querySelector("#nsh-open-result");
     const { list, dupes } = parseNumbers(p.querySelector("#nsh-open-input").value);
@@ -361,6 +404,9 @@
       (mapped.length ? '<p class="nsh-wave-hint">Opened as: ' + mapped.map((n) => esc(label(n)) + " = " + esc(ids[n].as)).join(", ") + "</p>" : "") +
       (missing.length ? '<p class="nsh-wave-warn">Not found in NetSuite: ' + missing.map(label).map(esc).join(", ") + "</p>" : "") +
       (dupes.length ? '<p class="nsh-wave-hint">Listed more than once (opened once): ' + dupes.map(label).map(esc).join(", ") + "</p>" : "");
+    try {
+      localStorage.setItem(LAST_KEY, JSON.stringify({ saved: Date.now(), text: p.querySelector("#nsh-open-input").value, html: box.innerHTML, found: found.length, blocked }));
+    } catch (e) {}
     if (missing.length) alert("Bulk open: not found in NetSuite (not opened):\n  " + missing.map(label).join("\n  "));
   }
 
