@@ -1,5 +1,5 @@
 {
-    "version":  "0.32.46",
+    "version":  "0.32.48",
     "files":  [
                   {
                       "path":  "autobill.js",
@@ -279,7 +279,7 @@
                   },
                   {
                       "path":  "manifest.json",
-                      "sha256":  "3F9122E336D1814C4D9F97403939BCA9BF47EF80A0B710B5987A5F4191FDA106"
+                      "sha256":  "E9CE7D25787213A156D86A86E0D693B4839A634F2A7BE3F21F199B160DBDA173"
                   },
                   {
                       "path":  "orders.js",
@@ -315,12 +315,12 @@
                   },
                   {
                       "path":  "VERSION.txt",
-                      "sha256":  "D6041D368CB075DDE519745B0B9EDD7CC9FA5454871914AD3C1CE61F25B91755"
+                      "sha256":  "EAEF56B45FA7078D6B352680F4A00071586C2F93BB7A64E667A3F9CFF39C8799"
                   },
                   {
                       "path":  "waves.js",
-                      "sha256":  "C3B0E28AB49F0E46EF29237861C4D390CABC51A1E176FDDF885FA0578F9038C4"
+                      "sha256":  "2AE85E3081B9E119AB57840683988695F1870B1B1A5ED662BB5BE756805D69D3"
                   }
               ],
-    "signature":  "h2aMtV29oo3J9FmN2zp3a6Bm/A9QuVYtXIgxyzvypXBBnGaWeKwv4mDidrHo+QZzlWU/XWMYKoRBXgUCMYlo/tHecs2+2X4QFmn5NxWD+sDPGHWVnPMnUOktRBTw2iwVV1eavWx8pQ/cEF6xnzPcw5Gk0DwK3pA95rHPgkwGyeCEicO9FjsR2V9ELbchA8geKBIYNFuIGWaIiJrsSkO1oyZGfyzku8iKIX91F3RPJnvQxslcAwuOkAmiipxWK7hyxdv2Cvzei/LbYwJUuaZVEjPrVm00ByzBPxHSSHD4JKlRHUE8kCR4xgkABL2pRWpaKRWS3vw7ADjEis7YszQM2n2MWjmAXdEh4daC9vVqmhB+AZXtMz3MLid9GTEoiyoNbRC9UwaYk+ls4JMz2qwfH8BU3A+PCKc1KD3d20hUAlUtf+MjRDUEwO1uegtn5HvjIADzJ4wqM2V1U1SzaKUdRP4tKI3iix+1mRE9p9iZoi6vXpp51Be2w+PNnHzHuAOs"
+    "signature":  "LyFaM3afN9vwRQqDmnE2J116laZK02fjoKjXNbaQk6BBNjDqHGZNlLiwoemIk/aEK5FMJ5f8TF3pSMMmA9VOc77F3TuwN4dA9RSS/EdH8gaSg2CutwhFwLhguoMMGiCZFPkEkIkqCF7VEEwr6bKxmMBn3yxxyl4+Ohz9RNk3JKm71lM/cLZxER2Z183ZwRhOjf7NnKkqNSvQ+ju3w6FR1KXQrKeIiHVF2PUj5pwRYDEhgZSvs/HlRHn1Izs84ARVVxEYm01v8W6jeXiAFiWbeLfF6s2XU21S3J7/ansMLvEN/cJO+eR18deg/Sc7xV5oszJPHeRnT7mpo014oO9enS98a6g6M6mhbE/KITiNi8JGfr1J3qscpN8hZO1QwO3SemkvgDR2mMtDzRC4WWqOa+W7HrRVIeTsFJ/pXS1H2IiVkXx886v3wn0gGMgGK7CRtRh8KZkkbJvgY/cvHAi0T93ToQF4xvTRURDfagSVeL4MAEXi+8ckINB8EqOwhRWH"
 }

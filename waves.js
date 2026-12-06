@@ -130,6 +130,18 @@
     });
   }
 
+  // Save a new run in place of the last one, unless one is still going. Not through updateJob:
+  // that saves the run it read again afterwards, so the last run (kept for Restore it since
+  // 5/12/2026) overwrote the new one and nothing was waved (7/12/2026).
+  function startJob(make) {
+    return withLock(() => {
+      const cur = readJob();
+      if (cur && !cur.stopped && !isFinished(cur)) return false;
+      writeJob(make());
+      return true;
+    });
+  }
+
   // ---------- run logic (no page access) ----------
 
   const itemOf = (job, order) => job.items.find((x) => x.order === order);
@@ -1704,14 +1716,12 @@
               const leftOut = new Set(found_.filter((o) => !waveTick.has(o) && !already[o]));
               const print = {};
               found_.forEach((o) => (print[o] = printOn(o)));
-              const started = await updateJob((cur) => {
-                if (cur && !cur.stopped && !isFinished(cur)) return false;
+              const started = await startJob(() => {
                 const autoPrint = !!(box.querySelector("#nsh-wave-autoprint") || {}).checked;
-                writeJob(Object.assign(buildJob(parsed, tn, found.ids, skip, already, leftOut), {
+                return Object.assign(buildJob(parsed, tn, found.ids, skip, already, leftOut), {
                   loc: found.loc || {}, autoPrint, printState: "", del: readDels(), store: found.store || {}, state: found.state || {}, names: found.names || {}, guess: found.guess || {},
                   print, codes: Object.assign({}, codePick), dry: runDry,
-                }));
-                return true;
+                });
               });
               if (!started) {
                 alert("Another bulk wave run is still going. Stop it or wait for it to finish first.");
@@ -2073,6 +2083,14 @@
 
   // The automatic ticket send is under way (given up on after 3 minutes, e.g. the tab closed).
   const autoSending = (job) => job.printState === "printing" && Date.now() - (job.printAt || 0) < 180000;
+  // When the tickets went (7/12/2026: a run from two days before said only "were sent", which read
+  // as just now, with nothing coming out of the printer). Runs from before 5/12 have only printAt.
+  const stamp = (t) => {
+    const d = new Date(t);
+    const time = d.toLocaleTimeString("en-AU", { hour: "numeric", minute: "2-digit" });
+    return d.toDateString() === new Date().toDateString() ? "today at " + time : "on " + d.toLocaleDateString("en-AU", { weekday: "short", day: "numeric", month: "short" }) + " at " + time;
+  };
+  const sentWhen = (job) => (job.printedAt || job.printAt ? " " + stamp(job.printedAt || job.printAt) : "");
   // "Last job (5 Dec 1:20 pm): 12 orders, 11 done. Restore it", worded as Ship Orders'.
   function lastJobOffer() {
     const job = readJob();
@@ -2093,7 +2111,7 @@
       panel,
       "Bulk Waves: " + (job.dry ? "Dry Run " : "") + (job.stopped ? "Stopped" : "Done"),
       (job.stopped && job.stopReason ? '<p class="nsh-wave-warn">' + esc(job.stopReason) + "</p>" : "") +
-      "<p>" + doneCount(job) + " of " + job.items.length + " waves created." +
+      "<p>" + doneCount(job) + " of " + job.items.length + " waves created" + (job.created ? " " + stamp(job.created) : "") + "." +
       (problems ? ' <span class="nsh-wave-warn">' + problems + " to check (red).</span>" : "") +
       (dupeLines ? ' <span class="nsh-wave-warn">' + dupeLines + " duplicate row" + (dupeLines > 1 ? "s" : "") + " (yellow).</span>" : "") +
       "</p>" +
@@ -2112,7 +2130,7 @@
           '<button type="button" id="nsh-wave-tickets-open">Open Tickets PDF</button></div>' +
           '<div id="nsh-wave-dels">' + delBoxes(ticketOrders, job.del, job.store) + "</div>" +
           '<p class="nsh-wave-hint" id="nsh-wave-print-status">' +
-          (job.printState === "done" ? "Picking tickets were sent to AutoPrint." : autoSending(job) ? "Sending the picking tickets to AutoPrint..." : job.printState === "failed" ? "The picking tickets didn't reach AutoPrint. Check the printer, then send them again if needed." : "") +
+          (job.printState === "done" ? "Picking tickets were sent to AutoPrint" + sentWhen(job) + "." : autoSending(job) ? "Sending the picking tickets to AutoPrint..." : job.printState === "failed" ? "The picking tickets didn't reach AutoPrint. Check the printer, then send them again if needed." : "") +
           "</p>"
         : "")
     );
@@ -2155,7 +2173,7 @@
       const j = readJob() || job;
       if (autoSending(j)) return;
       // Same tickets as last time (an older run has no printKey: treat it as the same).
-      if (j.printState === "done" && (!j.printKey || j.printKey === ticketOrders.join(",")) && !confirm("These picking tickets were already sent to AutoPrint. Send them again?")) return;
+      if (j.printState === "done" && (!j.printKey || j.printKey === ticketOrders.join(",")) && !confirm("These picking tickets were already sent to AutoPrint" + sentWhen(j) + ". Send them again?")) return;
       sendTickets(ticketOrders, status, b);
     });
     ticketBtn("#nsh-wave-tickets-print", async (b) => {
@@ -2287,7 +2305,7 @@
   // Test hook (only when a test sets it up before this script runs).
   if (window.__nshWavesTest) {
     Object.assign(window.__nshWavesTest, {
-      parseOrders, buildJob, claimNext, canSave, earlierPending, cleanupStale, finalIssues, isFinished, helpersFor, resultsTable, waveLeft, lastJobOffer, codeSelect, codeHtml, guessCodes, pickGuess, methodCodes, pickedCode, stateCode, canPrint, printTicked, ticketList, copyWaves,
+      parseOrders, buildJob, startJob, updateJob, claimNext, canSave, earlierPending, cleanupStale, finalIssues, isFinished, helpersFor, resultsTable, waveLeft, lastJobOffer, sentWhen, codeSelect, codeHtml, guessCodes, pickGuess, methodCodes, pickedCode, stateCode, canPrint, printTicked, ticketList, copyWaves,
       STALE_MS, CLAIM_STALE_MS, READY_STALE_MS, SAVE_STALE_MS,
     });
     return;
