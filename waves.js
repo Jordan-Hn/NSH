@@ -536,8 +536,7 @@
     const store = {}; // TO -> its store (To Location), for the 1/N ticket blocks
     const state = {}; // SO -> its ship-to state as the ticket code (VIC, NSW...), 2/12/2026
     const names = {}; // order -> customer (SO) or store (TO), shown like Ship Orders (2/12/2026)
-    const entity = {}; // SO -> customer id, for the code guess (4/12/2026)
-    const zip = {}; // SO -> ship-to postcode, for the code guess (5/12/2026)
+    const codeFor = []; // what ticketcode.js needs to pick each SO's code (7/12/2026)
     if (typeof window.nlapiSearchRecord !== "function") return null;
     for (let i = 0; i < orders.length; i += 50) {
       const any = [];
@@ -550,7 +549,7 @@
           "transaction",
           null,
           [any, "AND", ["mainline", "is", "T"], "AND", ["type", "anyof", ["TrnfrOrd", "SalesOrd"]]],
-          [new window.nlobjSearchColumn("tranid"), new window.nlobjSearchColumn("transactionnumber"), new window.nlobjSearchColumn("transferlocation"), new window.nlobjSearchColumn("shipstate"), new window.nlobjSearchColumn("entity"), new window.nlobjSearchColumn("shipzip")]
+          [new window.nlobjSearchColumn("tranid"), new window.nlobjSearchColumn("transactionnumber"), new window.nlobjSearchColumn("transferlocation"), new window.nlobjSearchColumn("shipstate"), new window.nlobjSearchColumn("entity"), new window.nlobjSearchColumn("shipzip"), new window.nlobjSearchColumn("shipcity"), new window.nlobjSearchColumn("shipmethod")]
         ) || [];
       res.forEach((r) => {
         const tranid = (r.getValue("tranid") || "").toUpperCase();
@@ -561,105 +560,14 @@
           if (tranid.startsWith("TO")) store[tranid] = r.getText("transferlocation") || "";
           else {
             state[tranid] = stateCode(r.getValue("shipstate"));
-            entity[tranid] = r.getValue("entity") || "";
-            zip[tranid] = r.getValue("shipzip") || "";
+            codeFor.push({ order: tranid, entity: r.getValue("entity") || "", state: state[tranid], city: r.getValue("shipcity") || "", zip: r.getValue("shipzip") || "", via: r.getValue("shipmethod") || "", viaName: r.getText("shipmethod") || "" });
           }
           names[tranid] = tranid.startsWith("TO") ? String(store[tranid] || "").replace(/^Stores\s*:\s*/i, "") : r.getText("entity") || "";
         }
       });
     }
-    return { tn: map, ids, loc: lookupLocations(ids), store, state, names, entity, zip };
+    return { tn: map, ids, loc: lookupLocations(ids), store, state, names, codeFor };
   }
-
-  // ---------- code guess from history (4/12/2026) ----------
-  // A bare SO number has no courier, and the state is only the code for Chill. So look at the
-  // customer's shipped orders (item fulfilments) over the last few months, take the method
-  // used most, and turn it into a code with Settings' Couriers list: Chill = the order's
-  // state, StarTrack = ST, Freeway = FW, Pick up = PU, an own courier = its tracker code.
-  // Codes from the paste always win. Returns { SO: { code, n, of } }.
-  const GUESS_DEFAULT_COURIERS = [
-    { codes: "CHILL", method: "58051" },
-    { codes: "STE", method: "66829" },
-    { codes: "STP", method: "66831" },
-    { codes: "FW", method: "74678", steps: [{ method: "74679" }], pallet: "74679" },
-    { codes: "PICKUP", method: "28953" },
-  ];
-  const TICKET_CODE = { CHILL: "CHILL", STE: "ST", STP: "ST", ST: "ST", FW: "FW", FREEWAY: "FW", PICKUP: "PU", PU: "PU", "PICK UP": "PU" };
-  function methodCodes() {
-    const out = {};
-    const list = setting("couriers", null) || GUESS_DEFAULT_COURIERS;
-    list.forEach((c) => {
-      if (!c || !c.method) return;
-      const first = String(c.codes || "").split(",")[0].trim().toUpperCase();
-      if (!first) return;
-      const code = TICKET_CODE[first] || first;
-      [c.method, c.pallet, c.big].concat((c.steps || []).map((s) => s && s.method)).forEach((m) => {
-        if (m && !out[String(m)]) out[String(m)] = code;
-      });
-    });
-    return out;
-  }
-  // Recent shipments count more (5/12/2026: older ones may be an old delivery method):
-  // each one's weight halves every waveGuessRecent days (0 = all count the same). And the
-  // customer's shipments to this order's postcode come first when there are enough of them
-  // (some customers have several addresses; postcode, not the street, as street lines get
-  // fixed by hand when they break the couriers).
-  function pickGuess(list, opts) {
-    const o = opts || {};
-    const minN = o.minN || 1;
-    const half = o.half || 0;
-    const now = o.now || Date.now();
-    const zip = String(o.zip || "").trim();
-    const here = zip ? list.filter((x) => String(x.zip || "").trim() === zip) : [];
-    const pool = o.samePlace !== false && here.length >= minN ? here : list;
-    const score = {};
-    const count = {};
-    pool.forEach((x) => {
-      if (!x.code) return;
-      const age = Math.max(0, (now - (x.day || now)) / 86400000);
-      const w = half ? Math.pow(0.5, age / half) : 1;
-      score[x.code] = (score[x.code] || 0) + w;
-      count[x.code] = (count[x.code] || 0) + 1;
-    });
-    const best = Object.keys(score).sort((a, b) => score[b] - score[a] || count[b] - count[a])[0];
-    if (!best || count[best] < minN) return null;
-    return { code: best, n: count[best], of: pool.length, place: pool === here };
-  }
-  function guessCodes(found, pasted) {
-    const out = {};
-    if (!setting("waveGuess", true) || !found || typeof window.nlapiSearchRecord !== "function") return out;
-    const months = Math.min(36, Math.max(1, Number(setting("waveGuessMonths", 12)) || 12));
-    const minN = Math.max(1, Number(setting("waveGuessMin", 2)) || 2);
-    const half = Math.max(0, Number(setting("waveGuessRecent", 90)) || 0);
-    const samePlace = setting("waveGuessPlace", true) !== false;
-    const ent = found.entity || {};
-    const want = Object.keys(ent).filter((o) => ent[o] && !(pasted || {})[o]);
-    const ents = [...new Set(want.map((o) => ent[o]))];
-    const byMethod = methodCodes();
-    const hist = {}; // customer -> [{ code (method's code; CHILL kept as is), day, zip }]
-    for (let i = 0; i < ents.length; i += 10) {
-      const res =
-        window.nlapiSearchRecord(
-          "itemfulfillment",
-          null,
-          [["entity", "anyof", ents.slice(i, i + 10)], "AND", ["mainline", "is", "T"], "AND", ["trandate", "onorafter", "daysago" + Math.round(months * 30.4)], "AND", ["shipmethod", "noneof", "@NONE@"]],
-          [new window.nlobjSearchColumn("entity"), new window.nlobjSearchColumn("shipmethod"), new window.nlobjSearchColumn("trandate").setSort(true), new window.nlobjSearchColumn("shipzip")]
-        ) || [];
-      res.forEach((r) => {
-        const e = r.getValue("entity");
-        if (!e) return;
-        const d = window.nlapiStringToDate ? window.nlapiStringToDate(r.getValue("trandate")) : null;
-        (hist[e] = hist[e] || []).push({ code: byMethod[r.getValue("shipmethod")] || "", day: d ? d.getTime() : 0, zip: r.getValue("shipzip") || "" });
-      });
-    }
-    want.forEach((o) => {
-      const list = (hist[ent[o]] || []).map((x) => Object.assign({}, x, { code: x.code === "CHILL" ? (found.state || {})[o] || "" : x.code }));
-      const g = pickGuess(list, { minN, half, samePlace, zip: (found.zip || {})[o] });
-      if (g) out[o] = g;
-    });
-    return out;
-  }
-
 
   // Which warehouse each order is waved at. Sales orders: where their stock lines
   // are (the header can say KBH while the lines are at Warehouses : Online,
@@ -1528,7 +1436,7 @@
           found = lookupOrders(parsed.good);
           if (found) {
             try {
-              found.guess = guessCodes(found, parsed.codes);
+              found.guess = window.nshTicketCode ? window.nshTicketCode.codes(found.codeFor.filter((x) => !(parsed.codes || {})[x.order])) : {};
             } catch (e) {
               console.warn("Bulk waves: code guess skipped", e);
               found.guess = {};
@@ -2305,7 +2213,7 @@
   // Test hook (only when a test sets it up before this script runs).
   if (window.__nshWavesTest) {
     Object.assign(window.__nshWavesTest, {
-      parseOrders, buildJob, startJob, updateJob, claimNext, canSave, earlierPending, cleanupStale, finalIssues, isFinished, helpersFor, resultsTable, waveLeft, lastJobOffer, sentWhen, codeSelect, codeHtml, guessCodes, pickGuess, methodCodes, pickedCode, stateCode, canPrint, printTicked, ticketList, copyWaves,
+      parseOrders, buildJob, startJob, updateJob, claimNext, canSave, earlierPending, cleanupStale, finalIssues, isFinished, helpersFor, resultsTable, waveLeft, lastJobOffer, sentWhen, codeSelect, codeHtml, pickedCode, stateCode, canPrint, printTicked, ticketList, copyWaves,
       STALE_MS, CLAIM_STALE_MS, READY_STALE_MS, SAVE_STALE_MS,
     });
     return;

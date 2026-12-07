@@ -26,7 +26,7 @@
   const toolOn = (k) => !(SET.tools && SET.tools[k] === false);
   // Choices a tool also remembers on its own page, and where (3/12/2026: kept in step both ways).
   const yn = (v) => (v ? "1" : "0");
-  const OWN = { shipAutoPrint: ["nshShipAutoPrint", yn], wavesAutoPrint: ["nshWavesAutoPrint", yn], toSlips: ["nshShipToSlips", yn], pendingView: ["nshPendingLayout", String], onlineView: ["nshOnlineLayout", String], stockLabel: ["nshStockLabel", String] };
+  const OWN = { shipAutoPrint: ["nshShipAutoPrint", yn], wavesAutoPrint: ["nshWavesAutoPrint", yn], printAutoPrint: ["nshPrintAutoPrint", yn], toSlips: ["nshShipToSlips", yn], pendingView: ["nshPendingLayout", String], onlineView: ["nshOnlineLayout", String], stockLabel: ["nshStockLabel", String] };
   // A page script says "the user picked this here": save it in Settings. The page's own copy
   // already has it, so this tab's rev is moved on first and nothing is put back over it.
   window.addEventListener("message", (e) => {

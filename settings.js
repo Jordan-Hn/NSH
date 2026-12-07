@@ -30,6 +30,7 @@ function buildPage() {
     ],
     waveHelpers: "auto",
     wavesAutoPrint: false,
+    printAutoPrint: false,
     stamps: null, // filled in from DEFAULT_STAMPS (or the old on/off switches) when the page opens
     delFormat: "d/m",
     pendingView: "normal",
@@ -640,7 +641,7 @@ function buildPage() {
 
   // A choice changed on a tool's page while this page is open (3/12/2026): show it, and keep it,
   // so a save here doesn't put the old value back.
-  const PAGE_KEYS = ["shipAutoPrint", "wavesAutoPrint", "toSlips", "pendingView", "onlineView", "stockLabel"];
+  const PAGE_KEYS = ["shipAutoPrint", "wavesAutoPrint", "printAutoPrint", "toSlips", "pendingView", "onlineView", "stockLabel"];
   chrome.storage.onChanged.addListener((c, area) => {
     const n = area === "local" && c.nshSettings && c.nshSettings.newValue;
     if (!n || String(n.rev || "") === String(S.rev || "")) return;

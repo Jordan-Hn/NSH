@@ -1,5 +1,5 @@
 {
-    "version":  "0.32.53",
+    "version":  "0.32.54",
     "files":  [
                   {
                       "path":  "autobill.js",
@@ -251,7 +251,7 @@
                   },
                   {
                       "path":  "content.js",
-                      "sha256":  "F65ED73740C3302135FD26C8FC84A1209C984C3E52ED67DB20B045F28E671DE5"
+                      "sha256":  "54BF8E908FE14B0A48F3A2B259880A577DE6187B7B3F3FB96646381120E7DCB0"
                   },
                   {
                       "path":  "icons\\icon128.png",
@@ -287,23 +287,23 @@
                   },
                   {
                       "path":  "manifest.json",
-                      "sha256":  "82889033333869323BDC67931A49D07610CC37D2C86E830F2F2B8F8D38BF51B7"
+                      "sha256":  "4F592ACFAB67C4575014B8E38AFB91E7035A7A2FB824444B0EC562A86FD19390"
                   },
                   {
                       "path":  "orders.js",
-                      "sha256":  "09E5AA4B415EF5EAC6E2C2AF652D8C9C2A29130037CE96550B6C7752DA9D2F4D"
+                      "sha256":  "EB55007AEAD17A4247613579E612CCD68AA8861BC17FAED45AE0D557DD123BED"
                   },
                   {
                       "path":  "print.js",
-                      "sha256":  "C8D60B071CCA19E7F4D69F2D3126746FC647E14F7340FD82AA665D62A5A66830"
+                      "sha256":  "FCB206FD8E332C7C56F20AF13169A353466D6FF9AF4102E0E93C061716E4857F"
                   },
                   {
                       "path":  "settings.html",
-                      "sha256":  "76886A76F32C7E30C73B20C16D7F02B5959854DC47869AF73CFAB464E69FA2B1"
+                      "sha256":  "12A7A356030DCAB54BFA5ACA7A60BB7E845A592DAAA7FDB0D451A0E69589B0B0"
                   },
                   {
                       "path":  "settings.js",
-                      "sha256":  "8EFA75C8BE53D1E18EDCEC093F2FFBB68D6638F81502057C8278DC853A90B7F9"
+                      "sha256":  "1A0AEE8B74B210B38AF973615704405ACB1A8BBC3DD4DF701A2B3E10000D2E44"
                   },
                   {
                       "path":  "ship.js",
@@ -322,13 +322,17 @@
                       "sha256":  "8E43E4459571C73023B3B5B91EDF428B1EBBD7F0F9E4977A500CD58ED940BD92"
                   },
                   {
+                      "path":  "ticketcode.js",
+                      "sha256":  "986560C3C1657DF7ED41386DB64C25C73798A3195556E114E86316B7D81BB27F"
+                  },
+                  {
                       "path":  "VERSION.txt",
-                      "sha256":  "109F803F0F61B4F5525D391676349048670F1A0B48E5288BCD8BE481E4F3488C"
+                      "sha256":  "B7CD6960A549CA76AF2057A2D60CD7598E7DD33B1D2D64BD4CAE4FCEDF83C1AA"
                   },
                   {
                       "path":  "waves.js",
-                      "sha256":  "2AE85E3081B9E119AB57840683988695F1870B1B1A5ED662BB5BE756805D69D3"
+                      "sha256":  "DBA1CD2B9948F596BAAEAB75EAD5E2F9C329DCC9889D710701850C4C15FC182D"
                   }
               ],
-    "signature":  "eA5SgkPkAdQF9LJc75WA6bE5+XEmmTq3pm0Kb5ec14EMB6mY8RflwrNVUajicj7ciiaIPRmvgqIRcBg6GLmrAkEpAzWI1WqqJEuoYcBXjchvUyAW2mcwOrJY4FGQwughql8wTnmPvEXxkHODfBtt9bcbfjsnv9WJ30BNACJ5BKia65NfaqWvpJ+iSkiGDFW6KHtuAtPLVtK7PI7AGUV27RKA0jNFdxUUfuCtDSMuJ7NCu0WNi1Nd67ma+RSkYSjVPQ1rbwIughT/wwNA9xh8d2ci4yrNpMFCLcLF1K3nSW8i1LtE7vPlWdDw4cjk9NX6gMW0HzRv16ybwUV9STVxCW//y1cVVm2yEq6kPFAn/MqfCWAvf7RCTmVoA8API89YarmQVQB+i7RIf6o/f3b9A8a0WNXTJFV49q6xSfWGNgADahgY6AMtQZ5eVIvHGAS6U3lBzgoqoEC+ggso7fr+IAgDNS6PXtBey337puTkfdIxGyIrGDRfclZxl/ILGpkH"
+    "signature":  "mOZ3tmqXY+y19m9EANB3Lg9O+UtoyHZFPGGPvXOX1p5/+9rP+skxjTe4At9w+R+sDZ1a+3O+f5AzzDDIv2kgF/YTmE6VTidE+2gLG0Ewegdm3bS3jbCQChglJAeTH0udSVzpwm19yO3HPK0sO/0OouoaAccmtvrVIasL+BmFQ4oOIclRK5FMyYSdLc7+a2WDkmTA8pwu+sSNVhU+LFHIveOBalgmRqJk/yX28fLuXPAxJDlvIvzdiWuxN5+CSnuOvmYjdJVjMf0hh+dcdTg/P5tuGskWQ4a5Lc0oE8RjvOC6FiboOLwqGnEgGE53FnD2jTiaDFFGiiZIoDCOOvYksK60xNnkcGIkJHwsLgQkU/iY+qegNFLBAHBS8GHFL/rfhser74Tl0uN+5i/zfdwohYb6zzVnO9C0drzVNMEkYkBhwXU0u7LO4IS+Vg6AII5F7CTlWrAktWh0MouegJW+zA+DMMA9sdtr/JmUBhQPzQZR/VbVAHSimtOGO19qwsLS"
 }

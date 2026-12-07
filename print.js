@@ -52,10 +52,12 @@
   function parseOrders(text) {
     const seen = new Set();
     const good = [];
+    const all = []; // every order as listed, repeats included (Copy Wave Numbers)
     const bad = [];
     const dupes = [];
     const rows = {};
     const add = (o) => {
+      all.push(o);
       if (seen.has(o)) {
         if (!dupes.includes(o)) dupes.push(o);
         return false;
@@ -110,7 +112,7 @@
       const courierCell = cells.find((c) => COURIERS[c]);
       if (add(order)) rows[order] = { state, courier: courierCell ? COURIERS[courierCell] : "" };
     });
-    return { good, bad, dupes, rows };
+    return { good, all, bad, dupes, rows };
   }
 
   // Store POs (2/12/2026, as Bulk Waves): a Givex PO number (9 digits starting 7 or 8) is swapped
@@ -208,6 +210,9 @@
         new window.nlobjSearchColumn("transferlocation"),
         new window.nlobjSearchColumn("shipstate"),
         new window.nlobjSearchColumn("entity"),
+        new window.nlobjSearchColumn("shipcity"),
+        new window.nlobjSearchColumn("shipzip"),
+        new window.nlobjSearchColumn("shipmethod"),
       ];
       (window.nlapiSearchRecord("transaction", null, base, cols) || []).forEach((r) => {
         const o = (r.getValue("tranid") || "").toUpperCase();
@@ -220,6 +225,7 @@
           store: r.getText("transferlocation") || "",
           customer: r.getText("entity") || "",
           state: r.getValue("shipstate") || "",
+          codeFor: { order: o, entity: r.getValue("entity") || "", state: stateCode(r.getValue("shipstate")), city: r.getValue("shipcity") || "", zip: r.getValue("shipzip") || "", via: r.getValue("shipmethod") || "", viaName: r.getText("shipmethod") || "" },
           wave: "",
         };
       });
@@ -250,8 +256,8 @@
 
   // What goes on each ticket, from the SOPs (delivery date stays handwritten):
   //   corporate SO: wave number + courier/state code (e.g. "WAVE 49870   VIC").
-  //     From a tracker row if pasted; otherwise the ship-to state from NetSuite
-  //     (the CHILL code), which can be changed to ST/FW/PU on the check screen.
+  //     From a tracker row if pasted; otherwise picked by ticketcode.js (Ship Via, past
+  //     shipments, where Chill delivers). It can be changed on the check screen.
   //   retail TO:    wave number + which of the store's TOs in this batch (e.g. "WAVE 50101   1/5")
   // Returns { order: { wave, code, from } }, from = "tracker" | "netsuite" | "count".
   function buildStamps(orders, info, rows) {
@@ -269,7 +275,7 @@
       } else if (rows[o] && courierCode(rows[o])) {
         stamps[o] = { wave: rec.wave, code: courierCode(rows[o]), from: "tracker" };
       } else {
-        stamps[o] = { wave: rec.wave, code: stateCode(rec.state), from: "netsuite" };
+        stamps[o] = { wave: rec.wave, code: rec.code || stateCode(rec.state), from: "netsuite" };
       }
       // For stamps that show the order number or the store / customer (2/12/2026).
       stamps[o].order = o;
@@ -497,6 +503,40 @@
 
   let lastPdfUrl = null;
 
+  // Same extras as Bulk Waves (7/12/2026): tickets sent to AutoPrint when they're ready (a
+  // remembered tick), notes beside each order, codes and dates changed after the tickets are
+  // ready without getting them again, Copy Wave Numbers.
+  const AUTO_KEY = "nshPrintAutoPrint";
+  const autoOn = () => localStorage.getItem(AUTO_KEY) === "1";
+  const CODES = ["ST", "FW", "PU", "MULTIDROP", "VIC", "NSW", "QLD", "SA", "WA", "TAS", "NT"];
+  const codeSelect = (o, v, first) =>
+    '<select class="nsh-print-code" data-order="' + esc(o) + '">' +
+    [first, v].concat(CODES).filter((c, i, a) => c && a.indexOf(c) === i).map((c) => '<option value="' + esc(c) + '"' + (c === v ? " selected" : "") + ">" + esc(c) + "</option>").join("") +
+    '<option value=""' + (v ? "" : " selected") + ">(none)</option></select>";
+  // The waves in the pasted list's order, one line per row, so they paste next to their orders.
+  // No wave = 0; not found = a blank line.
+  const waveLines = (all, info) => all.map((o) => (info[o] ? info[o].wave || "0" : "")).join("\n");
+  async function copy(text, btn) {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch (e) {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.style.cssText = "position:fixed;opacity:0";
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand("copy");
+      ta.remove();
+    }
+    btn.textContent = "Copied";
+    setTimeout(() => (btn.textContent = "Copy Wave Numbers"), 1200);
+  }
+  const copyBtn = (text) => (/[1-9]/.test(text || "") ? '<button type="button" id="nsh-print-copy">Copy Wave Numbers</button>' : "");
+  const wireCopy = (text) => {
+    const b = getPanel().querySelector("#nsh-print-copy");
+    if (b) b.onclick = () => copy(text, b);
+  };
+
   // Last job (5/12/2026, same as Ship Orders and Bulk Waves): the list, each ticket's result and
   // the stamps are kept in this browser (not the PDF, it's too big). Opening the page goes back
   // to it while a ticket failed or wasn't started; otherwise a blank list with "Restore it".
@@ -537,12 +577,19 @@
     const ok = j.rows.filter((r) => r.state === "ok").length;
     fill(
       "Bulk Print: Restored Job, " + ok + " of " + j.rows.length + " ready",
-      '<table class="nsh-wave-table"><tr><th>Order</th><th></th></tr>' +
-        j.rows.map((r) => '<tr class="' + (r.state === "failed" ? "nsh-wave-bad" : r.state === "ok" ? "" : "nsh-wave-wait") + '"><td>' + esc(r.order) + "</td><td>" + esc(r.note || r.state) + "</td></tr>").join("") +
+      '<table class="nsh-wave-table"><tr><th>Order</th><th>Customer</th><th>Wave</th><th>Code</th><th></th></tr>' +
+        j.rows
+          .map((r) => {
+            const s = (j.stamps || {})[r.order];
+            return '<tr class="' + (r.state === "failed" ? "nsh-wave-bad" : r.state === "ok" ? "" : "nsh-wave-wait") + '"><td>' + esc(r.order) + "</td><td>" + esc((s && s.name) || "") + "</td><td>" + esc(s ? s.wave || "NO WAVE" : "") + "</td><td>" + esc((s && s.code) || "") + "</td><td>" + esc(r.note || r.state) + "</td></tr>";
+          })
+          .join("") +
         "</table>" +
-        '<div class="nsh-wave-actions"><button type="button" class="nsh-primary" id="nsh-print-again">Get Tickets Again</button>' +
+        (j.sentAt ? '<p class="nsh-wave-hint">Sent to AutoPrint ' + esc(whenText(j.sentAt)) + ".</p>" : "") +
+        '<div class="nsh-wave-actions"><button type="button" class="nsh-primary" id="nsh-print-again">Get Tickets Again</button>' + copyBtn(j.waves) +
         '<button type="button" id="nsh-print-new">New List</button></div>'
     );
+    wireCopy(j.waves);
     const panel = getPanel();
     panel.querySelector("#nsh-print-again").onclick = (e) => {
       e.target.disabled = true;
@@ -558,7 +605,7 @@
           alert("Bulk print: couldn't look the orders up in NetSuite. Refresh the page and try again.");
           return;
         }
-        build(j.orders.filter((o) => info[o]), info, j.text, j.stamps);
+        build(j.orders.filter((o) => info[o]), info, j.text, j.stamps, { waves: j.waves, sentAt: j.sentAt });
       }, 30);
     };
     panel.querySelector("#nsh-print-new").onclick = () => {
@@ -619,6 +666,14 @@
       } catch (err) {
         info = null;
       }
+      // Codes for SOs pasted without a courier (7/12/2026, as Bulk Waves). Any problem = the state.
+      try {
+        const bare = Object.keys(info || {}).filter((o) => o.startsWith("SO") && !(parsed.rows[o] && courierCode(parsed.rows[o])));
+        const picked = window.nshTicketCode ? window.nshTicketCode.codes(bare.map((o) => info[o].codeFor)) : {};
+        bare.forEach((o) => (info[o].code = (picked[o] || {}).code || ""));
+      } catch (err) {
+        console.warn("[NetSuite Helper] ticket codes skipped", err);
+      }
       btn.disabled = false;
       btn.textContent = "Check List";
       if (!info) {
@@ -635,7 +690,7 @@
       const badRow = toPrint.filter((o) => o.startsWith("SO") && parsed.rows[o] && !courierCode(parsed.rows[o]));
       const warnings = [];
       if (noWave.length) warnings.push("No wave yet (ticket stamped NO WAVE):\n  " + noWave.join("\n  "));
-      if (badRow.length) warnings.push("Couldn't read the courier/state from the row (no code stamped):\n  " + badRow.join("\n  "));
+      if (badRow.length) warnings.push("Couldn't read the courier/state from the row (check the Code):\n  " + badRow.join("\n  "));
       if (parsed.dupes.length) warnings.push("Listed more than once (printed once, in its first spot):\n  " + parsed.dupes.join("\n  "));
       if (missing.length) warnings.push("Not found in NetSuite (skipped):\n  " + missing.join("\n  "));
       if (parsed.bad.length) warnings.push("Not a TO or SO number (ignored):\n  " + parsed.bad.join("\n  "));
@@ -648,7 +703,11 @@
       let delAll = "";
       const poOf = {};
       Object.keys(conv.found).forEach((po) => (poOf[conv.found[po]] = po));
-      const CODES = ["ST", "FW", "PU", "MULTIDROP", "VIC", "NSW", "QLD", "SA", "WA", "TAS", "NT"];
+      const noteOf = (o) => {
+        if (!info[o]) return "Not found in NetSuite. Typo?";
+        const times = parsed.all.filter((x) => x === o).length;
+        return [ticked.has(o) ? "" : "Left out.", times > 1 ? "Listed " + times + " times: printed once." : ""].filter(Boolean).join(" ");
+      };
       const draw = () => {
         const list = toPrint.filter((o) => ticked.has(o));
         const stamps = buildStamps(list, info, parsed.rows);
@@ -658,11 +717,8 @@
           const s = stamps[o];
           if (!o.startsWith("SO")) return esc(s.code || "");
           const v = codePick[o] !== undefined ? codePick[o] : s.code;
-          const choices = [s.code].concat(CODES).filter((c, i, a) => c && a.indexOf(c) === i);
           return (
-            '<select class="nsh-print-code" data-order="' + esc(o) + '">' +
-            choices.map((c) => '<option value="' + esc(c) + '"' + (c === v ? " selected" : "") + ">" + esc(c) + "</option>").join("") +
-            '<option value=""' + (v ? "" : " selected") + ">(none)</option></select>" +
+            codeSelect(o, v, s.code) +
             (s.from === "tracker" ? ' <span class="nsh-wave-hint">from tracker</span>' : "")
           );
         };
@@ -676,20 +732,22 @@
           (toPrint.length
             ? "<p><b>" + list.length + " of " + toPrint.length + " ticket" + (toPrint.length > 1 ? "s" : "") + ", in this order:</b></p>" +
               (hasTO ? '<label class="nsh-label" for="nsh-print-del-all">Delivery date (all store tickets)</label><input type="date" id="nsh-print-del-all" value="' + esc(delAll) + '">' : "") +
-              '<table class="nsh-wave-table"><tr>' + thAll("nsh-print-all", "Print", list.length, toPrint.length) + "<th>Order</th><th>Customer</th><th>Wave</th><th>Code</th>" + (hasTO ? "<th>Delivery</th>" : "") + "</tr>" +
-              toPrint
+              '<table class="nsh-wave-table"><tr>' + thAll("nsh-print-all", "Print", list.length, toPrint.length) + "<th>Order</th><th>Customer</th><th>Wave</th><th>Code</th>" + (hasTO ? "<th>Delivery</th>" : "") + "<th></th></tr>" +
+              parsed.good
                 .map(
                   (o) =>
-                    '<tr class="' + (ticked.has(o) ? "" : "nsh-wave-wait") + '"><td><input type="checkbox" class="nsh-print-pick" data-order="' + esc(o) + '"' + (ticked.has(o) ? " checked" : "") + ' title="Print this ticket"></td>' +
+                    !info[o]
+                      ? '<tr class="nsh-wave-bad"><td></td><td>' + esc(o) + "</td><td></td><td></td><td></td>" + (hasTO ? "<td></td>" : "") + "<td>" + esc(noteOf(o)) + "</td></tr>"
+                      : '<tr class="' + (ticked.has(o) ? "" : "nsh-wave-wait") + '"><td><input type="checkbox" class="nsh-print-pick" data-order="' + esc(o) + '"' + (ticked.has(o) ? " checked" : "") + ' title="Print this ticket"></td>' +
                     "<td>" + esc(o) + (poOf[o] ? ' <span class="nsh-wave-hint">(PO ' + esc(poOf[o]) + ")</span>" : "") + "</td><td>" + esc(name(o)) + "</td><td>" + esc(all[o].wave || "NO WAVE") + "</td><td>" + codeCell(o) + "</td>" +
-                    (hasTO ? "<td>" + delCell(o) + "</td>" : "") + "</tr>"
+                    (hasTO ? "<td>" + delCell(o) + "</td>" : "") + "<td>" + esc(noteOf(o)) + "</td></tr>"
                 )
                 .join("") +
               "</table>" +
-              '<label class="nsh-print-stamp"><input type="checkbox" id="nsh-print-stamp"' + (draw.stampOff ? "" : " checked") + "> Stamp the tickets</label>"
+              '<label class="nsh-print-stamp"><input type="checkbox" id="nsh-print-stamp"' + (draw.stampOff ? "" : " checked") + "> Stamp the tickets</label>" +
+              '<label class="nsh-print-stamp"><input type="checkbox" id="nsh-print-autoprint"' + (autoOn() ? " checked" : "") + "> Send the tickets to AutoPrint when they're ready</label>"
             : '<p class="nsh-wave-warn">None of these can be printed.</p>') +
-          (parsed.dupes.length ? '<p class="nsh-wave-warn">Duplicates (printed once): ' + parsed.dupes.map(esc).join(", ") + "</p>" : "") +
-          (missing.length ? '<p class="nsh-wave-warn">Not found in NetSuite: ' + missing.map(esc).join(", ") + "</p>" : "") +
+          (missing.length && !toPrint.length ? '<p class="nsh-wave-warn">Not found in NetSuite: ' + missing.map(esc).join(", ") + "</p>" : "") +
           (conv.missing.length ? '<p class="nsh-wave-warn">No TO in NetSuite for PO: ' + conv.missing.map(esc).join(", ") + "</p>" : "") +
           (parsed.bad.length ? '<p class="nsh-wave-warn">Ignored: ' + parsed.bad.map(esc).join(", ") + "</p>" : "") +
           (toPrint.length
@@ -707,6 +765,14 @@
         box.querySelectorAll(".nsh-print-code").forEach((sel) => (sel.onchange = () => (codePick[sel.dataset.order] = sel.value)));
         const stampBox = box.querySelector("#nsh-print-stamp");
         if (stampBox) stampBox.onchange = () => (draw.stampOff = !stampBox.checked);
+        const autoBox = box.querySelector("#nsh-print-autoprint");
+        if (autoBox)
+          autoBox.onchange = () => {
+            try {
+              localStorage.setItem(AUTO_KEY, autoBox.checked ? "1" : "0");
+              window.postMessage({ nshSetting: 1, key: "printAutoPrint", value: autoBox.checked }, location.origin);
+            } catch (e) {}
+          };
         wireAll(box, "nsh-print-all", (on) => {
           toPrint.forEach((o) => (on ? ticked.add(o) : ticked.delete(o)));
           draw();
@@ -721,15 +787,16 @@
         if (go) {
           go.onclick = () => {
             if (!list.length) return;
-            if (!box.querySelector("#nsh-print-stamp").checked) return build(list, info, text, null);
+            const opts = { waves: waveLines(parsed.all, info), auto: !!(autoBox && autoBox.checked) };
+            if (!box.querySelector("#nsh-print-stamp").checked) return build(list, info, text, null, opts);
             // Use whatever code was picked in each dropdown, and each ticket's delivery date.
             const texts = {};
             list.forEach((o) => {
               const sel = box.querySelector('.nsh-print-code[data-order="' + o + '"]');
               const del = box.querySelector('.nsh-print-del[data-order="' + o + '"]');
-              texts[o] = { wave: stamps[o].wave, code: sel ? sel.value : stamps[o].code, del: del ? shortDate(del.value) : "", order: o, name: stamps[o].name };
+              texts[o] = { wave: stamps[o].wave, code: sel ? sel.value : stamps[o].code, del: del ? shortDate(del.value) : "", date: del ? del.value : "", order: o, name: stamps[o].name };
             });
-            build(list, info, text, texts);
+            build(list, info, text, texts, opts);
           };
         }
       };
@@ -737,20 +804,33 @@
     }, 30);
   }
 
-  async function build(orders, info, text, stamps) {
+  // opts: waves = Copy Wave Numbers' text, auto = send when ready, sentAt = when they were last sent.
+  async function build(orders, info, text, stamps, opts) {
     if (typeof window.PDFLib === "undefined") {
       alert("Bulk print: the PDF tool didn't load. Reload the extension and refresh this page.");
       return;
     }
     const rows = orders.map((o) => ({ order: o, state: "waiting", note: "" }));
-    const keep = () => saveLast({ saved: Date.now(), text, orders, stamps, rows: rows.map((r) => ({ order: r.order, state: r.state, note: r.note })) });
+    const waves = (opts && opts.waves) || "";
+    let sentAt = (opts && opts.sentAt) || 0;
+    const keep = () => saveLast({ saved: Date.now(), text, orders, stamps, waves, sentAt, rows: rows.map((r) => ({ order: r.order, state: r.state, note: r.note })) });
     keep();
-    const draw = (title, extra) => {
+    const nameOf = (o) => (stamps && stamps[o] && stamps[o].name) || (o.startsWith("TO") ? String(info[o].store || "").replace(/^Stores\s*:\s*/i, "") : info[o].customer) || "";
+    const hasDel = !!stamps && orders.some((o) => o.startsWith("TO"));
+    const draw = (title, extra, ready) => {
+      const cells = (r) => {
+        const s = stamps && stamps[r.order];
+        if (!stamps) return "";
+        const edit = ready && r.state === "ok" && s;
+        const code = !s ? "" : edit && r.order.startsWith("SO") ? codeSelect(r.order, s.code, "") : esc(s.code || "");
+        const del = !s ? "" : edit && r.order.startsWith("TO") && /^1\//.test(s.code || "") ? '<input type="date" class="nsh-print-del" data-order="' + esc(r.order) + '" value="' + esc(s.date || "") + '">' : esc(s.del || "");
+        return "<td>" + code + "</td>" + (hasDel ? "<td>" + del + "</td>" : "");
+      };
       fill(
         title,
-        '<table class="nsh-wave-table"><tr><th>Order</th><th></th></tr>' +
+        '<table class="nsh-wave-table"><tr><th>Order</th><th>Customer</th><th>Wave</th>' + (stamps ? "<th>Code</th>" + (hasDel ? "<th>Delivery</th>" : "") : "") + "<th></th></tr>" +
           rows
-            .map((r) => '<tr class="' + (r.state === "failed" ? "nsh-wave-bad" : r.state === "waiting" ? "nsh-wave-wait" : "") + '"><td>' + esc(r.order) + "</td><td>" + esc(r.note || r.state) + "</td></tr>")
+            .map((r) => '<tr class="' + (r.state === "failed" ? "nsh-wave-bad" : r.state === "waiting" ? "nsh-wave-wait" : "") + '"><td>' + esc(r.order) + "</td><td>" + esc(nameOf(r.order)) + "</td><td>" + esc(info[r.order].wave || "NO WAVE") + "</td>" + cells(r) + "<td>" + esc(r.note || r.state) + "</td></tr>")
             .join("") +
           "</table>" + (extra || "")
       );
@@ -802,8 +882,11 @@
       alert("Bulk print: couldn't join the tickets into one PDF. " + err.message);
       return;
     }
-    if (lastPdfUrl) URL.revokeObjectURL(lastPdfUrl);
-    lastPdfUrl = URL.createObjectURL(new Blob([pdfBytes], { type: "application/pdf" }));
+    const newUrl = () => {
+      if (lastPdfUrl) URL.revokeObjectURL(lastPdfUrl);
+      lastPdfUrl = URL.createObjectURL(new Blob([pdfBytes], { type: "application/pdf" }));
+    };
+    newUrl();
 
     const stopped = okCount < rows.length;
     draw(
@@ -812,33 +895,83 @@
         '<button type="button" class="nsh-primary" id="nsh-print-auto">Send to AutoPrint</button>' +
         '<button type="button" id="nsh-print-print">Print</button>' +
         '<a class="nsh-print-open" id="nsh-print-open" href="' + lastPdfUrl + '" target="_blank" rel="noopener">Open PDF</a>' +
+        copyBtn(waves) +
         '<button type="button" id="nsh-print-new">New List</button></div>' +
-        '<p class="nsh-wave-hint" id="nsh-print-status"></p>'
+        '<p class="nsh-wave-hint" id="nsh-print-status">' + (sentAt ? "Sent to AutoPrint " + esc(whenText(sentAt)) + "." : "") + "</p>",
+      true
     );
     const panel = getPanel();
     const status = panel.querySelector("#nsh-print-status");
+    const autoBtn = panel.querySelector("#nsh-print-auto");
+    const printBtn = panel.querySelector("#nsh-print-print");
+    const openLink = panel.querySelector("#nsh-print-open");
+    wireCopy(waves);
+
+    // A code or date changed: stamp the same tickets again. Nothing can be sent or printed until
+    // the new PDF is ready, so an old stamp never goes out.
+    let joining = 0;
+    let sending = false;
+    const lock = () => {
+      autoBtn.disabled = sending || joining > 0;
+      printBtn.disabled = joining > 0;
+      openLink.style.visibility = joining > 0 ? "hidden" : "";
+    };
+    let queue = Promise.resolve();
+    const restamp = () => {
+      keep();
+      joining++;
+      lock();
+      queue = queue.then(async () => {
+        try {
+          if (joining === 1) {
+            pdfBytes = await mergePdfs(parts, partStamps);
+            newUrl();
+            openLink.href = lastPdfUrl;
+          }
+        } catch (err) {
+          alert("Bulk print: couldn't put the change on the tickets. Use New List and check the list again. " + err.message);
+          return; // stays locked: the PDF still has the old stamps
+        }
+        joining--;
+        lock();
+      });
+    };
+    panel.querySelectorAll(".nsh-print-code").forEach((sel) => (sel.onchange = () => {
+      stamps[sel.dataset.order].code = sel.value;
+      restamp();
+    }));
+    panel.querySelectorAll(".nsh-print-del").forEach((inp) => (inp.onchange = () => {
+      Object.assign(stamps[inp.dataset.order], { date: inp.value, del: shortDate(inp.value) });
+      restamp();
+    }));
+
     // Pressing it again after a good send asks first (5/12/2026, duplicate tickets).
-    let sent = false;
-    panel.querySelector("#nsh-print-auto").onclick = async (e) => {
-      if (e.target.disabled) return;
-      if (sent && !confirm("These picking tickets were already sent to AutoPrint. Send them again?")) return;
-      e.target.disabled = true;
+    const send = async () => {
+      if (sending || joining) return;
+      if (sentAt && !confirm("These picking tickets were already sent to AutoPrint. Send them again?")) return;
+      sending = true;
+      lock();
       status.textContent = "Sending to AutoPrint...";
       const res = await sendToAutoPrint(pdfBytes, "PickingTickets_" + okCount + ".pdf");
-      e.target.disabled = false;
+      sending = false;
+      lock();
       if (res.ok) {
-        sent = true;
+        sentAt = Date.now();
+        keep();
         status.textContent = "Sent to AutoPrint. It should print on the page printer in a few seconds. If nothing prints, check the AutoPrint helper is running.";
       } else {
         status.textContent = "Couldn't send to AutoPrint: " + res.error;
         alert("Bulk print: couldn't send to AutoPrint.\n\n" + res.error + "\n\nUse Print instead.");
       }
     };
-    panel.querySelector("#nsh-print-print").onclick = () => printPdf(lastPdfUrl);
+    autoBtn.onclick = send;
+    printBtn.onclick = () => printPdf(lastPdfUrl);
     panel.querySelector("#nsh-print-new").onclick = () => {
       putAwayLast();
       renderInput("");
     };
+    // Only a full list goes by itself: after a stop, it's sent with the button.
+    if (opts && opts.auto && !stopped && !sentAt) send();
   }
 
   // Hand the PDF to the extension (via content.js), which saves it into
@@ -886,7 +1019,7 @@
 
   // Test hook (only when a test sets it up before this script runs).
   if (window.__nshPrintTest) {
-    Object.assign(window.__nshPrintTest, { parseOrders, courierCode, buildStamps, stateCode, stampText, drawStamps, stampRules, DEFAULT_STAMPS, mergePdfs, shipToBox });
+    Object.assign(window.__nshPrintTest, { parseOrders, courierCode, buildStamps, stateCode, stampText, checkList, renderInput, build, waveLines, drawStamps, stampRules, DEFAULT_STAMPS, mergePdfs, shipToBox });
     return;
   }
 
@@ -940,6 +1073,12 @@
   }
 
   if (toolOff("bulkPrint")) return; // the Bulk Print panel is turned off in Settings
+
+  // A change made in Settings shows in an open panel at once, as Bulk Waves.
+  window.addEventListener("nsh-own-settings", () => {
+    const el = document.getElementById("nsh-print-autoprint");
+    if (el) el.checked = autoOn();
+  });
 
   function main() {
     let prefill = "";

@@ -77,6 +77,9 @@
     return String(method || carrier || "").toUpperCase();
   }
 
+  // The courier an order's Ship Via names, "" when it's only a price or Custom (7/12/2026).
+  const viaCourier = (name) => (/chill|star\s*track|freeway|click/i.test(String(name || "")) ? courierOf(name) : "");
+
   // Ready Freight packages -> "3CTNS", "1PLT", "1PLT 2CTNS".
   function pltCtn(json) {
     let plt = 0;
@@ -123,7 +126,7 @@
     for (let i = 0; i < orders.length; i += 40) {
       const chunk = orders.slice(i, i + 40);
       search("transaction", [anyOf(chunk), "AND", ["mainline", "is", "T"], "AND", ["type", "anyof", ["SalesOrd", "TrnfrOrd"]]], [
-        col("tranid"), col("type"), col("entity"), col("shipdate"), col("shipstate"), col("memo"), col("transferlocation"), col("statusref"),
+        col("tranid"), col("type"), col("entity"), col("shipdate"), col("shipstate"), col("memo"), col("transferlocation"), col("statusref"), col("shipmethod"),
       ]).forEach((r) => {
         const o = String(r.getValue("tranid")).toUpperCase();
         if (!chunk.includes(o)) return;
@@ -138,7 +141,7 @@
           order: o, id: r.getId(), isTO, toStore,
           customer: isTO && !toStore ? dest : r.getText("entity") || "", customerId: r.getValue("entity") || "", store: String(r.getText("transferlocation") || "").replace(/^Stores\s*:\s*/i, ""),
           shipDate: r.getValue("shipdate") || "", state: stateCode(r.getValue("shipstate")), po, memo: r.getValue("memo") || "",
-          status: r.getText("statusref") || "", ifs: [], wave: "", invoices: [], pickQty: 0,
+          via: isTO ? "" : viaCourier(r.getText("shipmethod")), status: r.getText("statusref") || "", ifs: [], wave: "", invoices: [], pickQty: 0,
         };
       });
     }
@@ -771,6 +774,8 @@
     // CWS from the SO column (no picking date), Retail from the TO column (no DATE or PO).
     // courier: a guess for orders not shipped yet (COURIER is the 5th CWS column).
     let cwsAll = cwsRows(orders, info);
+    // Ship Via comes before the customer's usual courier when it names one (7/12/2026).
+    if (opts && (opts.courier !== undefined || opts.guessCourier)) cwsAll = cwsAll.map((r) => (r[4] ? r : r.slice(0, 4).concat((info[r[1]] || {}).via || "", r.slice(5))));
     if (opts && opts.courier) cwsAll = cwsAll.map((r) => (r[4] ? r : r.slice(0, 4).concat(opts.courier, r.slice(5))));
     // guessCourier: the same guess for many orders, one search for all their customers (2/12/2026).
     if (opts && opts.guessCourier) {
