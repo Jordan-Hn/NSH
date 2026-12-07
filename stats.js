@@ -280,7 +280,13 @@
       table.__nshBandsWatch.observe(table);
     }
   }
-  function stockFor(rows) {
+  // Sleeves are made while the order is picked, so having none in stock isn't a shortage (7/12/2026).
+  // Only the sleeve itself (a plain stock item): "Gift Box with Custom Sleeve" is an assembly and still counts.
+  const isSleeve = (type, name) => type === "InvtPart" && /\bsleeves?\b/i.test(name || "");
+  // after = true: a second lot of orders that only gets what the first lot left (printed, no wave).
+  let taken = {};
+  function stockFor(rows, after) {
+    if (!after) taken = {};
     const orders = [...new Set(rows.map((r) => r.so).filter((o) => /^SO\d+$/.test(o)))];
     const lines = [];
     for (let i = 0; i < orders.length; i += 60) {
@@ -305,6 +311,7 @@
           code: r.getValue("displayname", "item") || "",
           loc: r.getValue("location"),
           kit: r.getValue("type", "item") === "Kit",
+          sleeve: isSleeve(r.getValue("type", "item"), r.getText("item")),
           need: Math.max(0, need),
         });
       });
@@ -321,7 +328,8 @@
         [["internalid", "anyof", items.slice(i, i + 300)], "AND", ["inventorylocation", "anyof", locs]],
         [col("inventorylocation"), col("locationquantityavailable")]
       ) || []).forEach((r) => {
-        avail[r.getId() + "|" + r.getValue("inventorylocation")] = Number(r.getValue("locationquantityavailable")) || 0;
+        const key = r.getId() + "|" + r.getValue("inventorylocation");
+        avail[key] = Math.max(0, (Number(r.getValue("locationquantityavailable")) || 0) - (taken[key] || 0));
       });
     }
 
@@ -335,6 +343,7 @@
       const notCommitted = [];
       mine.forEach((l) => {
         if (l.need <= 0) return;
+        if (l.sleeve && (!l.loc || (avail[l.item + "|" + l.loc] || 0) < l.need)) return;
         if (l.kit || !l.loc) {
           res.lines.push({ name: l.name, code: l.code, rest: l.need + " to check (" + (l.kit ? "kit" : "no warehouse") + ")" });
           if (res.state === "ready") res.state = "check";
@@ -344,6 +353,7 @@
         const left = avail[key] || 0;
         if (left >= l.need) {
           avail[key] = left - l.need;
+          taken[key] = (taken[key] || 0) + l.need;
           notCommitted.push({ name: l.name, code: l.code, rest: l.need + " not committed · " + left + " available" });
         } else {
           res.state = "short";
@@ -425,6 +435,85 @@
     }
     facts = out;
     return out;
+  }
+
+  // ---------- Printed, no wave (8/12/2026) ----------
+  // Printing the picking ticket takes an order off this search, and Pending Picking needs a wave,
+  // so one with neither a wave nor a fulfilment was on no page. A count in the Summary; click it to
+  // list them. They're hidden otherwise and not in any other count. The saved search's own rules
+  // are used (printed instead of not printed), without the Online customers: Online Orders has those.
+  const NOWAVE = P.id === "status" && !onHome;
+  const ONLINE_CUSTOMER_DEPT = "215";
+  let noWave = null; // Set of order numbers once looked up; false if the look-up failed
+  const isExtra = (r) => !!(noWave && noWave.has(r.so));
+  function noWaveFilters(expr) {
+    let found = false;
+    const out = (expr || []).map((x) => {
+      if (!Array.isArray(x)) return x;
+      if (x[0] === "printedpickingticket") {
+        found = true;
+        return ["printedpickingticket", "is", "T"];
+      }
+      return /custentity_kl_cust_department$/.test(x[0]) ? x.filter((v, i) => i < 2 || String(v) !== ONLINE_CUSTOMER_DEPT) : x;
+    });
+    return found ? out : null; // the search was changed: don't guess
+  }
+  async function loadNoWave(listed) {
+    const find = (type, filters, cols) => window.nlapiSearchRecord(type, null, filters, cols) || [];
+    const by = (n) => new window.nlobjSearchColumn(n, null, "group");
+    const filters = noWaveFilters(window.nlapiLoadSearch(null, P.searchIds[0]).getFilterExpression());
+    if (!filters) return null;
+    await sleep(30); // each look-up holds the page up, so let it breathe in between
+    const orders = find("salesorder", filters, ["tranid", "statusref", "shipdate", "entity", "department", "memo", "amount"].map((n) => col(n)));
+    const ids = orders.map((r) => String(r.getId()));
+    const started = new Set();
+    for (let i = 0; i < ids.length; i += 200) {
+      const some = ids.slice(i, i + 200);
+      await sleep(30);
+      find("transaction", [["type", "anyof", "Wave"], "AND", ["appliedtotransaction", "anyof", some]], [by("appliedtotransaction")]).forEach((r) => started.add(String(r.getValue("appliedtotransaction", null, "group"))));
+      await sleep(30);
+      find("transaction", [["type", "anyof", "ItemShip"], "AND", ["mainline", "is", "T"], "AND", ["createdfrom", "anyof", some]], [by("createdfrom")]).forEach((r) => started.add(String(r.getValue("createdfrom", null, "group"))));
+    }
+    const have = new Set(listed);
+    return orders
+      .filter((r) => !started.has(String(r.getId())))
+      .map((r) => ({
+        id: String(r.getId()), so: String(r.getValue("tranid") || "").toUpperCase(), status: r.getText("statusref") || "", date: r.getValue("shipdate") || "",
+        entity: r.getValue("entity") || "", name: r.getText("entity") || "", dept: r.getText("department") || "", memo: r.getValue("memo") || "", amount: r.getValue("amount"),
+      }))
+      .filter((o) => o.so && !have.has(o.so)); // printed since the page opened: it's still in the list
+  }
+  // A row like NetSuite's own, following whatever columns the list has.
+  function noWaveCell(column, o) {
+    const page = "/app/accounting/transactions/salesord.nl?id=" + encodeURIComponent(o.id);
+    const link = (href, text) => '<a class="dottedlink" href="' + esc(href) + '">' + esc(text) + "</a>";
+    if (/^EDIT/.test(column)) return link(page + "&e=T", "Edit") + "&nbsp;|&nbsp;" + link(page, "View");
+    if (column === "STATUS") return esc(o.status);
+    if (column === "SHIP DATE") return esc(o.date);
+    if (column === "DOCUMENT NUMBER") return link(page, o.so);
+    if (column === "NAME") return o.entity ? link("/app/common/entity/entity.nl?id=" + encodeURIComponent(o.entity), o.name) : esc(o.name);
+    if (column === "DEPARTMENT") return esc(o.dept);
+    if (column === "MEMO") return esc(o.memo);
+    if (column === "AMOUNT") return o.amount === "" || o.amount == null ? "" : Number(o.amount).toLocaleString("en-AU", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    return "";
+  }
+  function addNoWaveRows(rows, orders) {
+    const head = [...resultsTable().querySelector("tr.uir-list-headerrow").cells].map((h) => h.textContent.replace(/\s+/g, " ").trim().toUpperCase());
+    const like = rows[0].tr;
+    const parent = like.parentNode;
+    const added = orders.map((o, i) => {
+      const tr = document.createElement("tr");
+      tr.className = "uir-list-row-tr uir-list-row-even";
+      tr.style.display = "none";
+      tr.innerHTML = head.map((h, c) => '<td class="' + esc(like.cells[c] ? like.cells[c].className : "listtext uir-list-row-cell") + '">' + noWaveCell(h, o) + "</td>").join("");
+      parent.appendChild(tr);
+      return { tr, n: rows.length + i, so: o.so, date: o.date, day: dayOf(o.date), name: o.name, dept: o.dept, memo: o.memo };
+    });
+    // The sections again, with the new rows under their ship date.
+    parent.querySelectorAll("tr.nsh-group-row").forEach((g) => g.remove());
+    const all = rows.concat(added);
+    groupRows(all, today());
+    return all;
   }
 
   // ---------- Pending Picking (7/12/2026) ----------
@@ -572,11 +661,12 @@
     if (picksCut) toast("There are over 1000 unfinished waves, so some orders aren't listed");
   }
 
-  const FLAG_WORD = { pickwait: "Picking not started", pickpart: "Picking started", so: "Sales orders", to: "Transfer orders", notconfirmed: "Not confirmed", approval: "Pending approval", dept: "Department to check", nostart: "Not started", waved: "Waved", fulfilled: "Fulfilled" };
+  const FLAG_WORD = { nowave: "Printed, no wave", pickwait: "Picking not started", pickpart: "Picking started", so: "Sales orders", to: "Transfer orders", notconfirmed: "Not confirmed", approval: "Pending approval", dept: "Department to check", nostart: "Not started", waved: "Waved", fulfilled: "Fulfilled" };
   const flagWord = (k) => (k.startsWith("chan:") ? k.slice(5).split(" : ").pop() : FLAG_WORD[k] || k);
   const isKkb = (chan) => !chan || !KKB_CHANS.length || matchesName(chan, KKB_CHANS);
   function flagsOf(so) {
     if (P.picking) return picks && picks[so] ? [picks[so].started ? "pickpart" : "pickwait", picks[so].isTO ? "to" : "so"] : [];
+    if (noWave && noWave.has(so)) return ["nowave"];
     const f = facts && facts[so];
     if (!f) return [];
     const out = [];
@@ -738,6 +828,7 @@
   const anyNot = (f) => !!(f && f.not && KINDS.some((k) => (f.not[k] || []).length));
   const statClass = (type, value) => (picked(type, value) ? " nsh-stat-on" : notPicked(type, value) ? " nsh-stat-off" : "");
   const statTip = (type, value) =>
+    value === "nowave" ? (picked(type, value) ? ' title="Showing only these. Click to go back to the normal list."' : ' title="Picking ticket printed, but no wave and nothing picked. Click to show them."') :
     picked(type, value) ? ' title="Showing only these. Click to hide them instead."' : notPicked(type, value) ? ' title="Hiding these. Click to show everything again."' : ' title="Click to show only these. Click again to hide them."';
   // Ship date range (3/12/2026): filter.from / filter.to as yyyy-mm-dd, either may be empty.
   const hasDates = (f) => !!(f && (f.from || f.to));
@@ -776,7 +867,8 @@
     const f = filter || { bucket: [], stock: [], dept: [], flag: [] };
     f.not = f.not || {};
     const drop = (list) => (list || []).filter((v) => v !== value);
-    if (picked(type, value)) {
+    if (value === "nowave" && picked(type, value)) f[type] = drop(f[type]); // hidden to start with: just on and off
+    else if (picked(type, value)) {
       f[type] = drop(f[type]);
       f.not[type] = drop(f.not[type]).concat(value);
     } else if (notPicked(type, value)) f.not[type] = drop(f.not[type]);
@@ -804,7 +896,7 @@
     const shown = {};
     const terms = searchWords(filter);
     rows.forEach((r) => {
-      let show = true;
+      let show = !isExtra(r) || picked("flag", "nowave");
       if (filter) {
         if (filter.bucket.length && !filter.bucket.some((b) => inBucket(r, t, b))) show = false;
         if (filter.dept.length && !filter.dept.includes(r.dept)) show = false;
@@ -959,12 +1051,14 @@
     const t = today();
     const counts = {};
     const depts = {};
+    const listed = rows.filter((r) => !isExtra(r)); // printed, no wave: only in their own count
     rows.forEach((r) => {
       const b = bucket(r, t);
+      r.tr.classList.toggle("nsh-overdue-row", b === "overdue");
+      if (isExtra(r)) return;
       counts[b] = (counts[b] || 0) + 1;
       if (isSamples(r)) counts.samples = (counts.samples || 0) + 1;
       if (r.dept) depts[r.dept] = (depts[r.dept] || 0) + 1; // none when the list has no Department column (4/12/2026)
-      r.tr.classList.toggle("nsh-overdue-row", b === "overdue");
     });
 
     if (!P.picking) drawStock(rows, stock);
@@ -998,7 +1092,7 @@
     // Built from NetSuite's own list-table classes (same as the results below),
     // counts as NetSuite's dotted links ("more similar to the style of netsuite").
     const stockCounts = { short: 0, check: 0, ready: 0, uncommitted: 0 };
-    if (stock) Object.keys(stock).forEach((o) => stockCounts[stock[o].state]++);
+    if (stock) Object.keys(stock).forEach((o) => !(noWave && noWave.has(o)) && stockCounts[stock[o].state]++);
     const count = (type, value, n, bad) =>
       n
         ? '<a href="#" class="dottedlink nsh-stat' + (bad ? " nsh-stat-bad" : "") + statClass(type, value) + '"' + statTip(type, value) + ' data-type="' + type + '" data-value="' + esc(value) + '">' + n + "</a>"
@@ -1010,7 +1104,7 @@
       '</tr><tr class="uir-list-row-tr uir-list-row-even">' +
       cols.map((c) => '<td class="listtext uir-list-row-cell">' + c[1] + "</td>").join("") +
       "</tr></table>";
-    const when = (showStat("orders", "") && !HIDDEN.has("orders") ? [["Orders", String(rows.length)]] : []).concat(
+    const when = (showStat("orders", "") && !HIDDEN.has("orders") ? [["Orders", String(listed.length)]] : []).concat(
       BUCKETS.filter((b) => (b !== "nodate" || counts[b]) && showStat("bucket", b)).map((b) => [LABELS[b], count("bucket", b, counts[b], b === "overdue")])
     );
     const stockCols = P.picking ? [] : stock
@@ -1022,11 +1116,12 @@
       .filter((d) => showStat("dept", d))
       .sort((a, b) => depts[b] - depts[a])
       .map((d) => [d.split(" : ").pop(), count("dept", d, depts[d])]);
-    const memoCols = MEMO_TAGS.filter((tag) => showStat("memo", tag)).map((tag) => [tag, count("memo", tag, rows.filter((r) => memoHas(r, tag)).length)]);
+    const memoCols = MEMO_TAGS.filter((tag) => showStat("memo", tag)).map((tag) => [tag, count("memo", tag, listed.filter((r) => memoHas(r, tag)).length)]);
     const flagTables = P.facts || P.picking ? flagCounts(rows, stock).map((grp) => table(grp.filter((x) => x.wait || showStat("flag", x.key)).map((x) => [x.label, x.wait ? '<span class="nsh-stat-zero">Checking...</span>' : count("flag", x.key, x.n, x.bad)]))).join("") : "";
+    const noWaveTable = NOWAVE && showStat("flag", "nowave") && noWave !== false ? table([["Printed, No Wave", noWave ? count("flag", "nowave", noWave.size) : '<span class="nsh-stat-zero">Checking...</span>']]) : "";
     const body = panel.querySelector(".uir-filters-body");
     body.innerHTML =
-      '<div class="nsh-stats-tables">' + table(when.concat(stockCols)) + flagTables + table(memoCols) + table(deptCols) + "</div>" +
+      '<div class="nsh-stats-tables">' + table(when.concat(stockCols)) + flagTables + noWaveTable + table(memoCols) + table(deptCols) + "</div>" +
       (filter ? '<p class="nsh-stats-showing">' + esc(showingText()) + '. <a href="#" class="dottedlink" id="nsh-stat-all">Show all</a></p>' : "");
     currentRows = rows;
     body.querySelectorAll(".nsh-stat[data-type]").forEach((b) => {
@@ -1320,6 +1415,8 @@
       .sort((a, b) => depts[b] - depts[a])
       .map((d) => [d.split(" : ").pop(), String(depts[d])]);
     const flags = P.facts || P.picking ? flagCounts(rows, lastStock).map((grp) => grp.filter((x) => x.n && showStat("flag", x.key)).map((x) => [x.label, String(x.n)])).filter((g) => g.length) : [];
+    const printed = rows.filter(isExtra).length;
+    if (printed) flags.push([["Printed, No Wave", String(printed)]]);
     // Memo words too (5/12/2026), like the page's Summary.
     const memo = MEMO_TAGS.filter((tag) => showStat("memo", tag)).map((tag) => [tag, String(rows.filter((r) => memoHas(r, tag)).length)]).filter((c) => c[1] !== "0");
     return [when].concat(flags, memo.length ? [memo] : [], [dept]);
@@ -2726,11 +2823,39 @@
     }
     draw(rows, stock);
     applyFilter(rows, stock, today());
+    if (NOWAVE && showStat("flag", "nowave")) await showNoWave(rows, stock);
+  }
+  // Last, so the normal list and its stock never wait for it.
+  async function showNoWave(rows, stock) {
+    let all = rows;
+    try {
+      await sleep(50);
+      const orders = await loadNoWave(rows.map((r) => r.so));
+      if (!orders) noWave = false;
+      else if (!orders.length) noWave = new Set();
+      else {
+        let extra = {};
+        try {
+          extra = stockFor(orders.map((o, i) => ({ so: o.so, day: dayOf(o.date), n: i })), true);
+        } catch (err) {
+          console.warn("[NetSuite Helper] stock check", err);
+        }
+        noWave = new Set(orders.map((o) => o.so));
+        all = addNoWaveRows(rows, orders);
+        stock = Object.assign({}, stock, extra);
+      }
+    } catch (err) {
+      console.warn("[NetSuite Helper] printed, no wave", err);
+      noWave = false;
+      all = rows;
+    }
+    draw(all, stock);
+    applyFilter(all, stock, today());
   }
 
   if (window.__nshStatsTest) {
     Object.assign(window.__nshStatsTest, { dayOf, bucket, isSamples, togglePick, picked, notPicked, statClass, showingText, filterLabel, keepFilter,
-      loadPicks: () => (picks = loadPicks()), pickText, pickCells, flagCounts, setSearch, searchTerms, getFilter: () => filter, setFilter: (f) => (filter = f), passes: (r, stock, t) => {
+      loadPicks: () => (picks = loadPicks()), pickText, pickCells, flagCounts, setSearch, searchTerms, getFilter: () => filter, setFilter: (f) => (filter = f), noWaveFilters, loadNoWave, noWaveCell, stockFor, setNoWave: (list) => (noWave = list && new Set(list)), passes: (r, stock, t) => {
         // applyFilter without the page: does this row show?
         const tr = { style: {}, textContent: r.text || "" };
         const row = Object.assign({ tr }, r);

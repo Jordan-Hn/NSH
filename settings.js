@@ -495,7 +495,7 @@ function buildPage() {
     });
     drawPaperwork();
     drawCouriers();
-    drawSummaryPicks("status", SUM_BASE);
+    drawSummaryPicks("status", SUM_BASE.concat([["flag:nowave", "Printed, no wave"]]));
     drawSummaryPicks("online", SUM_ONLINE);
     drawSearchPages();
     drawShortcuts();

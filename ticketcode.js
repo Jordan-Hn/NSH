@@ -1,5 +1,6 @@
 // NetSuite Helper: the code stamped on a corporate picking ticket (VIC, ST, FW, PU...),
-// shared by Bulk Waves and Bulk Print (7/12/2026). Lends window.nshTicketCode only.
+// shared by Bulk Waves and Bulk Print (7/12/2026), and the COURIER in copied tracker rows
+// (8/12/2026), so they never disagree. Lends window.nshTicketCode only.
 //
 // For an SO with no courier pasted, in this order:
 //   1. the order's Ship Via, when it names a courier. Most orders only have a price there
@@ -86,7 +87,10 @@
     if (!best || count[best] < minN) return null;
     return { code: best, n: count[best], of: pool.length, place: pool === here };
   }
-  // { customer: [{ code (CHILL kept as is), day, zip }] }
+  // StarTrack's two tracker codes, "" for anything else.
+  const stType = (name) => (!/star\s*track/i.test(String(name || "")) ? "" : /road express/i.test(name) ? "STE" : "STP");
+  // { customer: [{ code (CHILL kept as is), day, zip, st }] }
+  // Shipped as Custom with no consignment = a pickup, the same as Click & Collect (8/12/2026).
   function history(ents) {
     const hist = {};
     const months = Math.min(36, Math.max(1, Number(setting("waveGuessMonths", 12)) || 12));
@@ -96,12 +100,14 @@
         "itemfulfillment",
         null,
         [["entity", "anyof", ents.slice(i, i + 10)], "AND", ["mainline", "is", "T"], "AND", ["trandate", "onorafter", "daysago" + Math.round(months * 30.4)], "AND", ["shipmethod", "noneof", "@NONE@"]],
-        [col("entity"), col("shipmethod"), col("trandate").setSort(true), col("shipzip")]
+        [col("entity"), col("shipmethod"), col("trandate").setSort(true), col("shipzip"), col("statusref"), col("custbodyrsc_freight_carrier_consid")]
       ) || []).forEach((r) => {
         const e = r.getValue("entity");
         if (!e) return;
         const d = window.nlapiStringToDate ? window.nlapiStringToDate(r.getValue("trandate")) : null;
-        (hist[e] = hist[e] || []).push({ code: byMethod[r.getValue("shipmethod")] || "", day: d ? d.getTime() : 0, zip: r.getValue("shipzip") || "" });
+        const name = String(r.getText("shipmethod") || "").trim();
+        const pickup = /^custom$/i.test(name) && r.getValue("statusref") === "shipped" && !r.getValue("custbodyrsc_freight_carrier_consid");
+        (hist[e] = hist[e] || []).push({ code: byMethod[r.getValue("shipmethod")] || (pickup ? "PU" : ""), day: d ? d.getTime() : 0, zip: r.getValue("shipzip") || "", st: stType(name) });
       });
     }
     return hist;
@@ -138,9 +144,10 @@
     return out;
   }
 
-  // list = [{ order, entity, state (VIC...), city, zip, via (id), viaName }] -> { order: { code, from } }
-  // A look-up that fails is skipped, so the codes fall back to the next best thing.
-  function codes(list) {
+  // list = [{ order, entity, state (VIC...), city, zip, via (id), viaName }]
+  // -> { order: { code (CHILL, ST, FW, PU...), from, st } }
+  // A look-up that fails is skipped, so it falls back to the next best thing.
+  function decide(list) {
     const out = {};
     if (!list.length || typeof window.nlapiSearchRecord !== "function") return out;
     const attempt = (what, fn) => {
@@ -173,11 +180,33 @@
       if (cant[x.order]) {
         const other = pickGuess((hist[x.entity] || []).filter((h) => h.code !== "CHILL"), Object.assign({ zip: x.zip }, opts));
         p = { code: other ? other.code : "ST", from: "nochill" };
-      } else if (p.code === "CHILL") p = { code: x.state || "", from: p.from };
-      if (p.code) out[x.order] = p;
+      }
+      out[x.order] = p;
+      if (p.code !== "ST") return;
+      // Which StarTrack: Ship Via's, else the customer's usual one, else Road Express.
+      const past = (hist[x.entity] || []).filter((h) => h.st).map((h) => ({ code: h.st, day: h.day, zip: h.zip }));
+      p.st = stType(x.viaName) || (pickGuess(past, { half: opts.half }) || {}).code || "STE";
     });
     return out;
   }
+  // The code stamped on a ticket: Chill is the state. { order: { code, from } }
+  function codes(list) {
+    const got = decide(list);
+    const out = {};
+    list.forEach((x) => {
+      const p = got[x.order];
+      const code = p && (p.code === "CHILL" ? x.state || "" : p.code);
+      if (code) out[x.order] = { code, from: p.from };
+    });
+    return out;
+  }
+  // The tracker's COURIER for the same pick: { order: "CHILL" | "STE" | "STP" | "FW" | "PICKUP" | own code }
+  function couriers(list) {
+    const got = decide(list);
+    const out = {};
+    Object.keys(got).forEach((o) => (out[o] = got[o].code === "PU" ? "PICKUP" : got[o].code === "ST" ? got[o].st : got[o].code));
+    return out;
+  }
 
-  window.nshTicketCode = { codes, pickGuess, methodCodes, viaCode };
+  window.nshTicketCode = { codes, couriers, pickGuess, methodCodes, viaCode };
 })();

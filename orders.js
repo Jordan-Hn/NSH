@@ -66,6 +66,8 @@
   };
   const stateCode = (s) => STATE_CODES[String(s || "").trim().toUpperCase()] || String(s || "").trim();
 
+  // "No charge" and "$22 Freight (incl. GST)" are what the customer paid, not a courier (8/12/2026).
+  const isCharge = (name) => /^(\$|no charge)/i.test(String(name || "").trim());
   function courierOf(method, carrier) {
     const m = String(method || "") + " " + String(carrier || "");
     if (/Click/i.test(m)) return "PICKUP";
@@ -74,11 +76,8 @@
     if (/Freeway/i.test(m)) return "FW";
     if (/Chill/i.test(m)) return "CHILL";
     if (/Australia Post/i.test(m)) return "AUS POST";
-    return String(method || carrier || "").toUpperCase();
+    return String((isCharge(method) ? "" : method) || carrier || "").toUpperCase();
   }
-
-  // The courier an order's Ship Via names, "" when it's only a price or Custom (7/12/2026).
-  const viaCourier = (name) => (/chill|star\s*track|freeway|click/i.test(String(name || "")) ? courierOf(name) : "");
 
   // Ready Freight packages -> "3CTNS", "1PLT", "1PLT 2CTNS".
   function pltCtn(json) {
@@ -126,7 +125,7 @@
     for (let i = 0; i < orders.length; i += 40) {
       const chunk = orders.slice(i, i + 40);
       search("transaction", [anyOf(chunk), "AND", ["mainline", "is", "T"], "AND", ["type", "anyof", ["SalesOrd", "TrnfrOrd"]]], [
-        col("tranid"), col("type"), col("entity"), col("shipdate"), col("shipstate"), col("memo"), col("transferlocation"), col("statusref"), col("shipmethod"),
+        col("tranid"), col("type"), col("entity"), col("shipdate"), col("shipstate"), col("memo"), col("transferlocation"), col("statusref"), col("shipmethod"), col("shipcity"), col("shipzip"),
       ]).forEach((r) => {
         const o = String(r.getValue("tranid")).toUpperCase();
         if (!chunk.includes(o)) return;
@@ -141,7 +140,7 @@
           order: o, id: r.getId(), isTO, toStore,
           customer: isTO && !toStore ? dest : r.getText("entity") || "", customerId: r.getValue("entity") || "", store: String(r.getText("transferlocation") || "").replace(/^Stores\s*:\s*/i, ""),
           shipDate: r.getValue("shipdate") || "", state: stateCode(r.getValue("shipstate")), po, memo: r.getValue("memo") || "",
-          via: isTO ? "" : viaCourier(r.getText("shipmethod")), status: r.getText("statusref") || "", ifs: [], wave: "", invoices: [], pickQty: 0,
+          via: r.getValue("shipmethod") || "", viaName: r.getText("shipmethod") || "", city: r.getValue("shipcity") || "", zip: r.getValue("shipzip") || "", status: r.getText("statusref") || "", ifs: [], wave: "", invoices: [], pickQty: 0,
         };
       });
     }
@@ -200,7 +199,7 @@
       // Shipped as "Custom" = a pickup, same as Click & Collect (24/11/2026: the two are
       // interchangeable). Before shipping every fulfilment shows Custom as a placeholder, so
       // this only applies once it's shipped.
-      if (d.shipped && !d.isTO && (/^(CUSTOM|)$/.test(d.courier) || /^Custom$/i.test(String(d.main && d.main.method).trim()))) d.courier = "PICKUP";
+      if (d.shipped && !d.isTO && !isCharge(d.main && d.main.method) && (/^(CUSTOM|)$/.test(d.courier) || /^Custom$/i.test(String(d.main && d.main.method).trim()))) d.courier = "PICKUP";
       // SHIP DATE stays the order's ship date: it matched the tracker; Ready Freight's
       // "shipment created" is the packing day, a day early (checked 24/11/2026).
       d.pickQty = Math.round(d.pickQty * 100) / 100;
@@ -772,15 +771,13 @@
     const info = details(orders);
     // fromOrder: rows start at the order number (Copy Tracker Row on an order's page, 26/11/2026):
     // CWS from the SO column (no picking date), Retail from the TO column (no DATE or PO).
-    // courier: a guess for orders not shipped yet (COURIER is the 5th CWS column).
     let cwsAll = cwsRows(orders, info);
-    // Ship Via comes before the customer's usual courier when it names one (7/12/2026).
-    if (opts && (opts.courier !== undefined || opts.guessCourier)) cwsAll = cwsAll.map((r) => (r[4] ? r : r.slice(0, 4).concat((info[r[1]] || {}).via || "", r.slice(5))));
-    if (opts && opts.courier) cwsAll = cwsAll.map((r) => (r[4] ? r : r.slice(0, 4).concat(opts.courier, r.slice(5))));
-    // guessCourier: the same guess for many orders, one search for all their customers (2/12/2026).
-    if (opts && opts.guessCourier) {
-      const usual = usualCouriers(orders.filter((o) => info[o] && !info[o].isTO && !info[o].courier).map((o) => info[o].customerId));
-      cwsAll = cwsAll.map((r) => (r[4] ? r : r.slice(0, 4).concat(usual[(info[r[1]] || {}).customerId] || "", r.slice(5))));
+    // guessCourier: SOs not shipped yet get the courier Bulk Waves and Bulk Print would pick
+    // (ticketcode.js, 8/12/2026; it used to be the customer's most common one). COURIER is the 5th column.
+    if (opts && opts.guessCourier && window.nshTicketCode) {
+      const ask = orders.filter((o) => info[o] && !info[o].isTO && !info[o].courier);
+      const picked = window.nshTicketCode.couriers(ask.map((o) => ({ order: o, entity: info[o].customerId, state: info[o].state, city: info[o].city, zip: info[o].zip, via: info[o].via, viaName: info[o].viaName })));
+      cwsAll = cwsAll.map((r) => (r[4] ? r : r.slice(0, 4).concat(picked[r[1]] || "", r.slice(5))));
     }
     // From an order's page, PICK QTY is left empty too (not needed; the cell stays so WAVE lines up).
     const cws = opts && opts.fromOrder ? cwsAll.map((r) => r.slice(1).map((v, i) => (i === 8 ? "" : v))) : cwsAll;
@@ -838,51 +835,24 @@
   }
   window.__nshOrderExport = { trackerExport, pageWorkbook };
 
-  // "Copy Tracker Row" on the order's own page, next to Send Email: the order as one tracker
+  // "Copy Tracker Row" on the order's own page, always the last button: the order as one tracker
   // row (CWS columns for an SO, Retail columns for a TO), starting at the order number, whatever
   // NetSuite has so far. The button is a copy of NetSuite's own (ids and its click removed).
-  // The courier a customer usually gets (26/11/2026): the most common courier on their shipped
-  // fulfilments in the last year ("Custom" once shipped = a pickup). "" if none.
-  function usualCourier(customerId) {
-    if (!customerId) return "";
-    const counts = {};
-    (window.nlapiSearchRecord(
-      "itemfulfillment",
-      null,
-      [["entity", "anyof", customerId], "AND", ["mainline", "is", "T"], "AND", ["status", "anyof", "ItemShip:C"], "AND", ["trandate", "onorafter", "daysago365"]],
-      [new window.nlobjSearchColumn("shipmethod")]
-    ) || []).forEach((r) => {
-      const name = r.getText("shipmethod");
-      if (!name || /^\$/.test(name.trim())) return; // "$22 Freight (incl. GST)" is a price, not a courier
-      const c = /^custom$/i.test(name) ? "PICKUP" : courierOf(name);
-      if (c) counts[c] = (counts[c] || 0) + 1;
-    });
-    return Object.keys(counts).sort((a, b) => counts[b] - counts[a])[0] || "";
+  // The top row's buttons that show, left to right (8/12/2026). NetSuite keeps hidden ones in the
+  // same row for its menus, and a second set at the bottom of the page.
+  function topButtons() {
+    const shown = [...document.querySelectorAll("table.uir-button")].filter((t) => t.getClientRects().length && t.parentElement.tagName === "TD");
+    return shown.filter((t) => t.parentElement.parentElement === shown[0].parentElement.parentElement && !t.querySelector("#nsh-copy-row"));
   }
-  // The same for many customers: { customerId: courier }.
-  function usualCouriers(customerIds) {
-    const ids = [...new Set(customerIds.filter(Boolean))];
-    const counts = {};
-    for (let i = 0; i < ids.length; i += 10) {
-      search("itemfulfillment", [["entity", "anyof", ids.slice(i, i + 10)], "AND", ["mainline", "is", "T"], "AND", ["status", "anyof", "ItemShip:C"], "AND", ["trandate", "onorafter", "daysago365"]], [
-        col("entity"), col("shipmethod"),
-      ]).forEach((r) => {
-        const name = r.getText("shipmethod");
-        if (!name || /^\$/.test(name.trim())) return;
-        const c = /^custom$/i.test(name) ? "PICKUP" : courierOf(name);
-        const who = r.getValue("entity");
-        if (!c || !who) return;
-        counts[who] = counts[who] || {};
-        counts[who][c] = (counts[who][c] || 0) + 1;
-      });
-    }
-    const out = {};
-    Object.keys(counts).forEach((who) => (out[who] = Object.keys(counts[who]).sort((a, b) => counts[who][b] - counts[who][a])[0]));
-    return out;
-  }
-
   function addCopyRowButton() {
-    if (document.getElementById("nsh-copy-row")) return;
+    const there = document.getElementById("nsh-copy-row");
+    if (there) {
+      // NetSuite added a button after ours: back to the end.
+      const last = topButtons().pop();
+      const ours = there.closest("table.uir-button");
+      if (last && ours && ours.compareDocumentPosition(last) & Node.DOCUMENT_POSITION_FOLLOWING) last.parentElement.after(ours.parentElement);
+      return;
+    }
     // View mode doesn't give the number through nlapiGetFieldValue: read the record number at
     // the top of the page, else look it up from the id in the address.
     let tranid = String((window.nlapiGetFieldValue && window.nlapiGetFieldValue("tranid")) || "").toUpperCase();
@@ -896,10 +866,11 @@
       } catch (e) {}
     }
     if (!/^(SO|TO)\d+$/.test(tranid)) return;
-    const tables = [...document.querySelectorAll("table.uir-button")];
-    const anchor = tables.find((t) => /send email/i.test(t.textContent) || /sendemail/i.test(t.id)) || tables.find((t) => !/primary/i.test(t.className + (t.querySelector("input") || {}).className));
-    const cell = anchor && anchor.parentElement;
-    if (!cell || cell.tagName !== "TD") return;
+    // Looks like an ordinary button (not the blue one), and goes after the last one.
+    const tables = topButtons();
+    const like = tables.find((t) => !/primary/i.test(t.className + (t.querySelector("input") || {}).className));
+    const cell = like && like.parentElement;
+    if (!cell) return;
     const mine = cell.cloneNode(true);
     [mine, ...mine.querySelectorAll("*")].forEach((e) => {
       e.removeAttribute("id");
@@ -933,15 +904,7 @@
         for (let i = 0; i < 20; i++) {
           if (typeof window.nlapiSearchRecord === "function" && typeof window.nlapiLookupField === "function" && document.readyState === "complete") {
             try {
-              // Not shipped yet: fill COURIER with the customer's usual one (SOs; stores have no courier column).
-              let courier = "";
-              if (/^SO/.test(tranid)) {
-                try {
-                  const id = new URLSearchParams(location.search).get("id");
-                  courier = usualCourier(window.nlapiLookupField("salesorder", id, "entity"));
-                } catch (err) {}
-              }
-              ex = trackerExport([tranid], { fromOrder: true, courier });
+              ex = trackerExport([tranid], { fromOrder: true, guessCourier: true });
               const row = ex.rows[0] || [];
               if (ex.count && row.slice(1).some((v) => String(v || "").trim())) break; // has more than the number
             } catch (err) {}
@@ -961,17 +924,20 @@
       } finally {
         busy = false;
       }
-    });    cell.after(mine);
+    });
+    tables[tables.length - 1].parentElement.after(mine);
   }
   // Keeps trying until the page's buttons are there (3/12/2026: one try at 0.6 s missed slower
   // pages, e.g. transfer orders, and the button never showed). Every 0.5 s for up to 15 s.
   if (ON_RECORD && !window.__nshOrdersTest && !toolOff("copyRow")) {
     let tries = 0;
+    let after = 0;
     const tryAdd = () => {
       try {
         addCopyRowButton();
       } catch (e) {}
-      if (!document.getElementById("nsh-copy-row") && ++tries < 30) setTimeout(tryAdd, 500);
+      // Once it's there, a few more looks in case NetSuite's own buttons are still coming.
+      if (++tries < 30 && (!document.getElementById("nsh-copy-row") || ++after < 10)) setTimeout(tryAdd, 500);
     };
     setTimeout(tryAdd, 600);
   }

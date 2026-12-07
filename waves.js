@@ -572,7 +572,12 @@
   // Which warehouse each order is waved at. Sales orders: where their stock lines
   // are (the header can say KBH while the lines are at Warehouses : Online,
   // 23/11/2026). Transfer orders: their from-location. KBH if unclear.
-  // Returns { order: { id, name, mixed } }.
+  // 7/12/2026: a sleeve on its own at another warehouse doesn't count (they're made while picking),
+  // nor do closed lines, nor lines already picked or fulfilled (the Online part often has its own
+  // item fulfilment and no wave). With no KBH lines, it's the warehouse with the most lines.
+  // Returns { order: { id, name, mixed, other: ["item (warehouse)"] } }; other = what the wave leaves out.
+  const isSleeve = (type, name) => type === "InvtPart" && /\bsleeves?\b/i.test(name || "");
+  const shortPlace = (name) => String(name || "").split(" : ").pop();
   function lookupLocations(ids) {
     const loc = {};
     const byId = {};
@@ -584,20 +589,27 @@
       (window.nlapiSearchRecord(
         "transaction",
         null,
-        [["internalid", "anyof", chunk], "AND", ["mainline", "is", "F"], "AND", ["item.type", "anyof", ["InvtPart", "Assembly", "Kit"]], "AND", ["quantity", "notequalto", "0"]],
-        [new window.nlobjSearchColumn("location"), new window.nlobjSearchColumn("type")]
+        [["internalid", "anyof", chunk], "AND", ["mainline", "is", "F"], "AND", ["item.type", "anyof", ["InvtPart", "Assembly", "Kit"]], "AND", ["quantity", "notequalto", "0"], "AND", ["closed", "is", "F"]],
+        [new window.nlobjSearchColumn("location"), new window.nlobjSearchColumn("type"), new window.nlobjSearchColumn("item"), new window.nlobjSearchColumn("type", "item"), new window.nlobjSearchColumn("quantity"), new window.nlobjSearchColumn("quantitypicked"), new window.nlobjSearchColumn("quantityshiprecv")]
       ) || []).forEach((r) => {
         const o = byId[r.getId()];
         const id = r.getValue("location");
         if (!o || !id) return;
         // Transfer orders list each line twice (from and to); keep their own warehouse lines only.
         if (r.getValue("type") === "TrnfrOrd" && !/^Warehouses/i.test(r.getText("location"))) return;
-        (seen[o] = seen[o] || {})[id] = r.getText("location");
+        const item = r.getText("item") || "";
+        const num = (k) => Math.abs(Number(r.getValue(k)) || 0);
+        const picked = r.getValue("type") === "SalesOrd" && num("quantity") > 0 && Math.max(num("quantitypicked"), num("quantityshiprecv")) >= num("quantity");
+        (seen[o] = seen[o] || []).push({ id, name: r.getText("location"), item, skip: picked || isSleeve(r.getValue("type", "item"), item) });
       });
       Object.keys(seen).forEach((o) => {
-        const places = Object.keys(seen[o]);
-        const id = places.includes(KBH_WAREHOUSE) || !places.length ? KBH_WAREHOUSE : places[0];
-        loc[o] = { id, name: seen[o][id] || "Warehouses : KBH Warehouse", mixed: places.length > 1 };
+        const real = seen[o].filter((l) => !l.skip);
+        const lines = real.length ? real : seen[o];
+        const n = {};
+        lines.forEach((l) => (n[l.id] = (n[l.id] || 0) + 1));
+        const id = n[KBH_WAREHOUSE] ? KBH_WAREHOUSE : Object.keys(n).sort((x, y) => n[y] - n[x])[0];
+        const out = lines.filter((l) => l.id !== id);
+        loc[o] = { id, name: lines.find((l) => l.id === id).name || "Warehouses : KBH Warehouse", mixed: out.length > 0, other: [...new Set(out.map((l) => l.item + " (" + shortPlace(l.name) + ")"))] };
       });
     }
     return loc;
@@ -610,11 +622,14 @@
   // An order only shows on Wave Criteria once its stock is committed. The check list shows how
   // many stock lines aren't committed yet, and a Commit tick commits them first, the same way
   // as Transactions > Commit Orders: Order No. filter, tick the order's lines, Submit.
-  const COMMIT_PATH = "/app/accounting/transactions/orderreallocation.nl";
+  // 7/12/2026: several orders go in one Submit (commitBatch). The page opens with an empty list
+  // (an order number that doesn't exist): unfiltered, it lists every open order and takes 10+ seconds.
+  const COMMIT_PATH = "/app/accounting/transactions/orderreallocation.nl?si_orderrefnum=NSH0";
 
   // { order: { lines, qty } } for orders with stock not committed yet (left out when it's all committed).
   // Sales orders: every stock line. Transfer orders: their SHIPPING lines (where NetSuite keeps the commitment).
-  function commitNeeds(ids) {
+  // noSleeves leaves out sleeves: they're made while the order is picked, so they often can't be committed.
+  function commitNeeds(ids, noSleeves) {
     const out = {};
     const list = Object.keys(ids);
     if (!list.length || typeof window.nlapiSearchRecord !== "function") return out;
@@ -627,13 +642,14 @@
         "transaction",
         null,
         [["internalid", "anyof", idList.slice(i, i + 200)], "AND", ["mainline", "is", "F"], "AND", ["item.type", "anyof", ["InvtPart", "Assembly"]], "AND", ["closed", "is", "F"]],
-        [C("tranid"), C("quantity"), C("quantitycommitted"), C("quantityshiprecv"), C("transactionlinetype")]
+        [C("tranid"), C("quantity"), C("quantitycommitted"), C("quantityshiprecv"), C("transactionlinetype"), C("item"), C("type", "item")]
       ) || []).forEach((r) => {
         const o = byId[r.getId()];
         if (!o) return;
         if (o.startsWith("TO") && r.getValue("transactionlinetype") !== "SHIPPING") return;
         const need = Math.abs(Number(r.getValue("quantity")) || 0) - (Number(r.getValue("quantitycommitted")) || 0) - (Number(r.getValue("quantityshiprecv")) || 0);
         if (need <= 0) return;
+        if (noSleeves && isSleeve(r.getValue("type", "item"), r.getText("item"))) return;
         const n = out[o] || (out[o] = { lines: 0, qty: 0 });
         n.lines++;
         n.qty += need;
@@ -653,19 +669,144 @@
     });
   }
 
-  // Commits one order's lines on Commit Orders in a hidden frame.
-  // -> { ok, note }. dry (nshWavesDryRun = "1") ticks the lines but doesn't Submit.
-  async function commitOrder(order, id, dry) {
+  // Hidden frame for Commit Orders, and its pop-ups kept quiet.
+  function commitFrame() {
     const fr = document.createElement("iframe");
     fr.className = "nsh-commit-frame";
     fr.style.cssText = "position:fixed;left:0;top:0;width:1280px;height:900px;border:0;opacity:0;pointer-events:none;z-index:-1";
-    const quiet = (w) => {
-      try {
-        w.__nshMsgs = w.__nshMsgs || [];
-        w.alert = (m) => w.__nshMsgs.push(String(m));
-        w.confirm = (m) => (w.__nshMsgs.push(String(m)), true);
-      } catch (e) {}
-    };
+    return fr;
+  }
+  function quiet(w) {
+    try {
+      w.__nshMsgs = w.__nshMsgs || [];
+      w.alert = (m) => w.__nshMsgs.push(String(m));
+      w.confirm = (m) => (w.__nshMsgs.push(String(m)), true);
+    } catch (e) {}
+  }
+
+  // First and last order date, as NetSuite writes them. null if any can't be read.
+  function commitDates(orders, ids) {
+    const all = [];
+    const idList = orders.map((o) => ids[o]);
+    for (let i = 0; i < idList.length; i += 200) {
+      (window.nlapiSearchRecord("transaction", null, [["internalid", "anyof", idList.slice(i, i + 200)], "AND", ["mainline", "is", "T"]], [new window.nlobjSearchColumn("trandate")]) || []).forEach((r) => {
+        const text = r.getValue("trandate");
+        const time = text ? +window.nlapiStringToDate(text) : NaN;
+        if (time) all.push({ text, time });
+      });
+    }
+    if (all.length < orders.length) return null;
+    all.sort((x, y) => x.time - y.time);
+    return { from: all[0].text, to: all[all.length - 1].text };
+  }
+
+  // Commits several orders together: Commit Orders filtered to their dates, only their lines
+  // ticked, one Submit per page of 200 lines. Pages go last to first, so lines that leave the
+  // list after a Submit don't move the pages still to do.
+  // -> { tried: { order: lines ticked }, notes, whole }. Orders not in tried are left for commitOrder,
+  // and so is every order when it stopped before the last page (whole false).
+  async function commitBatch(orders, ids, dry, say) {
+    const tried = {};
+    const notes = {};
+    const byId = {};
+    let whole = false; // every page was gone through
+    orders.forEach((o) => (byId[String(ids[o])] = o));
+    let fr = null;
+    try {
+      const dates = commitDates(orders, ids);
+      if (!dates) return { tried, notes, whole };
+      let w;
+      const count = () => w.nlapiGetLineItemCount("order");
+      const lineId = (i) => String(w.nlapiGetLineItemValue("order", "orderrefnum", i));
+      // "201 to 325 of 325" -> { a, b, total }. The text changes before the lines do.
+      const range = () => {
+        const el = w.document.querySelector("[name=inpt_orderrange]");
+        const m = /([\d,]+)\D+([\d,]+)\D+([\d,]+)/.exec((el && el.value) || "");
+        const num = (t) => Number(t.replace(/,/g, ""));
+        return m ? { a: num(m[1]), b: num(m[2]), total: num(m[3]) } : null;
+      };
+      const listed = (from) => {
+        const r = range();
+        return !!r && w.NS.form.isInited() && (!from || r.a === from) && count() === r.b - r.a + 1 && r;
+      };
+      const open = async () => {
+        if (fr) fr.remove();
+        fr = commitFrame();
+        const loaded = frameLoaded(fr, 40000);
+        fr.src = COMMIT_PATH;
+        document.body.appendChild(fr);
+        if (!(await loaded)) return null;
+        w = fr.contentWindow;
+        const ready = await waitFor(() => w.document.readyState === "complete" && typeof w.nlapiGetLineItemCount === "function" && w.document.getElementById("transactiondatefrom") && w.NS.form.isInited(), 20000);
+        // It must start empty, or the old list could be taken for the filtered one.
+        if (!ready || count() > 0) return null;
+        quiet(w);
+        w.document.getElementById("transactiondateto").value = dates.to;
+        const box = w.document.getElementById("transactiondatefrom");
+        box.value = dates.from;
+        box.dispatchEvent(new w.Event("change", { bubbles: true }));
+        return (await waitFor(() => listed(1), 30000)) ? range() : null;
+      };
+      let now = await open();
+      if (!now) return { tried, notes, whole };
+      const size = now.b;
+      const pages = Math.ceil(now.total / size);
+      let p = pages - 1;
+      for (; p >= 0; p--) {
+        if (!now && !(now = await open())) break;
+        const from = p * size + 1;
+        if (from > now.total) continue;
+        if (now.a !== from) {
+          w.setSelectValue(w.document.forms.order_main_form.elements.orderrange, String(p));
+          const row = w.document.getElementById("orderrow0");
+          w.Syncorderrange(true);
+          if (!(await waitFor(() => w.document.getElementById("orderrow0") !== row && listed(from), 30000))) break;
+          now = range();
+        }
+        const n = count();
+        const mine = {};
+        for (let i = 1; i <= n; i++) {
+          const o = byId[lineId(i)];
+          if (!o) continue;
+          const tick = w.document.getElementById("ordercommit" + i);
+          if (tick && !tick.checked && !tick.disabled) tick.click();
+          if (w.nlapiGetLineItemValue("order", "ordercommit", i) === "T") mine[o] = (mine[o] || 0) + 1;
+        }
+        const here = Object.keys(mine);
+        if (!here.length) continue;
+        // Never touch another order's lines.
+        for (let i = 1; i <= n; i++) {
+          if (w.nlapiGetLineItemValue("order", "ordercommit", i) === "T" && !byId[lineId(i)]) return { tried, notes, whole };
+        }
+        say("Committing stock: " + here.length + " order" + (here.length === 1 ? "" : "s") + " together...");
+        if (!dry) {
+          const submit = w.document.getElementById("submitter");
+          if (!submit) break;
+          const loaded = frameLoaded(fr, 120000);
+          here.forEach((o) => (tried[o] = (tried[o] || 0) + mine[o]));
+          submit.click();
+          if (!(await loaded)) {
+            const msgs = w.__nshMsgs || [];
+            here.forEach((o) => (notes[o] = "Commit Orders didn't answer after Submit." + (msgs.length ? " " + msgs.join(" ") : "")));
+            break;
+          }
+        } else here.forEach((o) => (tried[o] = (tried[o] || 0) + mine[o]));
+        now = null; // a fresh list for the next page
+      }
+      whole = p < 0;
+    } catch (e) {
+      // Whatever wasn't submitted goes one at a time.
+    } finally {
+      const old = fr;
+      if (old) setTimeout(() => old.remove(), 500);
+    }
+    return { tried, notes, whole };
+  }
+
+  // Commits one order's lines on Commit Orders in a hidden frame.
+  // -> { ok, note }. dry (nshWavesDryRun = "1") ticks the lines but doesn't Submit.
+  async function commitOrder(order, id, dry) {
+    const fr = commitFrame();
     try {
       let loaded = frameLoaded(fr, 40000);
       fr.src = COMMIT_PATH;
@@ -680,6 +821,9 @@
       const box = w.document.getElementById("orderrefnum");
       box.value = order;
       box.dispatchEvent(new w.Event("change", { bubbles: true }));
+      // The list is being redrawn: once that's done and it's empty, there's nothing to wait for.
+      const redraw = !w.NS.form.isInited();
+      const empty = () => redraw && fr.contentWindow.NS.form.isInited() && fr.contentWindow.nlapiGetLineItemCount("order") === 0;
       const onlyMine = () => {
         const c = fr.contentWindow;
         if (c.document.readyState !== "complete" || typeof c.nlapiGetLineItemCount !== "function") return false;
@@ -688,7 +832,8 @@
         for (let i = 1; i <= k; i++) if (String(c.nlapiGetLineItemValue("order", "orderrefnum", i)) !== String(id)) return false;
         return true;
       };
-      const filtered = await waitFor(onlyMine, 20000);
+      await waitFor(() => onlyMine() || empty(), 20000);
+      const filtered = onlyMine();
       w = fr.contentWindow;
       quiet(w);
       if (!filtered) {
@@ -728,25 +873,42 @@
     }
   }
 
-  // Commits each order in turn, then checks NetSuite again (the commit can take a moment).
+  // Commits the orders together, any left over one at a time, then checks NetSuite again (the commit can take a moment).
   // -> { order: note } for anything still not fully committed.
   async function commitOrders(orders, ids, say) {
     const dry = runDry || localStorage.getItem("nshWavesDryRun") === "1";
     const notes = {};
-    for (let k = 0; k < orders.length; k++) {
-      const o = orders[k];
-      say("Committing stock: " + o + " (" + (k + 1) + " of " + orders.length + ")...");
+    let tried = {};
+    let whole = true;
+    if (orders.length > 1) {
+      say("Committing stock: finding the " + orders.length + " orders...");
+      const all = await commitBatch(orders, ids, dry, say);
+      tried = all.tried;
+      whole = all.whole;
+      Object.assign(notes, all.notes);
+      if (dry) Object.keys(tried).forEach((o) => (notes[o] = "Dry run: " + tried[o] + " line" + (tried[o] === 1 ? "" : "s") + " ticked on Commit Orders, not submitted."));
+    }
+    const rest = orders.filter((o) => !tried[o] || (!whole && !notes[o]));
+    for (let k = 0; k < rest.length; k++) {
+      const o = rest[k];
+      say("Committing stock: " + o + " (" + (k + 1) + " of " + rest.length + ")...");
       const r = await commitOrder(o, ids[o], dry);
-      if (!r.ok || r.dry) notes[o] = r.note;
+      // Partly done already: the check below says what's left, not an empty Commit Orders list.
+      if ((!r.ok && !tried[o]) || r.dry) notes[o] = r.note;
     }
     if (dry) return notes;
     const want = {};
     orders.filter((o) => !notes[o]).forEach((o) => (want[o] = ids[o]));
     let left = {};
-    for (let t = 0; t < 10 && Object.keys(want).length; t++) {
+    let last = -1;
+    // Up to 10 checks with no change; a big batch that's still going down gets longer.
+    for (let t = 0, all = 0; t < 10 && all < 60 && Object.keys(want).length; t++, all++) {
       say("Checking the stock is committed...");
-      left = commitNeeds(want);
+      left = commitNeeds(want, true);
       if (!Object.keys(left).length) break;
+      const qty = Object.keys(left).reduce((sum, o) => sum + left[o].qty, 0);
+      if (last >= 0 && qty < last) t = 0;
+      last = qty;
       await sleep(2000);
     }
     Object.keys(left).forEach((o) => (notes[o] = left[o].lines + " line" + (left[o].lines === 1 ? "" : "s") + " still not committed (not enough stock?)."));
@@ -1472,10 +1634,10 @@
         if (missing.length) warnings.push("Not found in NetSuite (will be skipped):\n  " + missing.join("\n  "));
         if (parsed.bad.length) warnings.push("Not a TO or SO number (ignored):\n  " + parsed.bad.join("\n  "));
         if (conv.missing.length) warnings.push("Store PO with no TO in NetSuite (skipped):\n  " + conv.missing.join("\n  "));
-        // Stock split between two warehouses (e.g. KBH and Online): only the KBH part gets waved.
+        // Stock split between two warehouses (e.g. KBH and Online): a wave covers one warehouse.
         const loc = found.loc || {};
         const mixed = toWave.filter((o) => loc[o] && loc[o].mixed);
-        if (mixed.length) warnings.push("Stock at two warehouses (waved at KBH Warehouse only; wave the other part by hand):\n  " + mixed.join("\n  "));
+        if (mixed.length) warnings.push("Items at two warehouses. A wave only covers one, so these items are left out:\n" + mixed.map((o) => "  " + o + ", waved at " + shortPlace(loc[o].name) + ". Left out: " + loc[o].other.join(", ")).join("\n"));
         const elsewhere = toWave.filter((o) => loc[o] && loc[o].id !== KBH_WAREHOUSE);
         // 2/12/2026 (work like Ship Orders): the check list is a table with a Wave tick
         // box per order (orders that already have a wave start unticked; tick to wave again,
@@ -1499,7 +1661,7 @@
           if (already[o]) bits.push("Already has wave " + already[o].join(", ") + (waveTick.has(o) ? ". Waving again." : ". Tick Wave to wave it again."));
           else if (!waveTick.has(o)) bits.push("Left out.");
           if (needs[o]) bits.push(needs[o].lines + " stock line" + (needs[o].lines === 1 ? "" : "s") + " not committed" + (commitOn(o) ? ": committed first." : ": tick Commit to commit first."));
-          if (mixedSet.has(o)) bits.push("Stock at two warehouses: waved at KBH Warehouse only.");
+          if (mixedSet.has(o)) bits.push("Waved at " + shortPlace(loc[o].name) + ". Left out: " + loc[o].other.join(", ") + ".");
           else if (loc[o] && loc[o].id !== KBH_WAREHOUSE) bits.push("Waved at " + loc[o].name + ".");
           if (parsed.dupes.includes(o)) bits.push("Listed " + parsed.all.filter((x) => x === o).length + " times: one wave, copied to every row.");
           return bits.join(" ");
@@ -1602,7 +1764,7 @@
               go.disabled = true;
               const dryBox = box.querySelector("#nsh-wave-dry");
               runDry = !!(dryShown() && dryBox && dryBox.checked);
-              // Commit first (4/12/2026), one order at a time, then wave as usual.
+              // Commit first (4/12/2026), then wave as usual.
               const toCommit = found_.filter((o) => waveTick.has(o) && commitOn(o));
               if (toCommit.length) {
                 const status = box.querySelector("#nsh-wave-commit-status");

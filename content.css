@@ -544,3 +544,4 @@ html.nsh-picking-wait #body { visibility: hidden !important; }
 body.nsh-picking .page-title-menu, body.nsh-picking .uir-list-email, body.nsh-picking .uir-extreme-list-edit-field { display: none !important; }
 body.nsh-picking #uir-filters-body > .uir-field-wrapper { display: none !important; }
 tr.nsh-pick-message > td { padding: 24px 16px !important; font-size: 14px; color: #555; }
+.nsh-ship-changed { border-bottom: 1px dotted #888; cursor: help; }

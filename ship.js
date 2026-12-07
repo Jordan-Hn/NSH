@@ -550,7 +550,8 @@
       if ((row.courier === "STE" || row.courier === "STP") && row.plt) return out("flag", "StarTrack on a pallet: Ready Freight won't take it (22 kg limit), do it by hand");
       if (/^MYER/i.test(rec.customer) && (row.courier !== "CHILL" || !row.plt)) return out("flag", "Myer should be Chill and pallets");
       const fam = row.isTO ? "" : family(rec.shipVia);
-      if (fam && row.courier !== "OTHER" && fam !== courierFamily(row.courier)) return out("flag", "Order's Ship Via is " + rec.shipVia + ", tracker says " + row.courier);
+      // Only a warning since 7/12/2026: the courier is often changed after the order is entered.
+      if (fam && row.courier !== "OTHER" && fam !== courierFamily(row.courier)) p.warn.push("Ship Via says " + { CHILL: "Chill", ST: "StarTrack", FW: "Freeway", PICKUP: "Click & Collect" }[fam]);
       // Several fulfilments where exactly one is from a warehouse and the rest are from
       // Warehouses : Online (two since 25/11/2026, any number since 27/11/2026): the Online
       // ones are just marked Shipped (Custom, no packages); the warehouse one gets the
@@ -2693,6 +2694,27 @@
     );
   }
 
+  // What was changed on the order to get it through, as a few words ("phone, instructions").
+  // The old and new text shows when the mouse is over them (7/12/2026: the full text was too long).
+  function changedWords(p) {
+    const names = [];
+    [p.fixedState, p.fitted].forEach((text) => {
+      const t = String(text || "").replace(/"[^"]*"/g, '"'); // without the quoted old and new text
+      if (/^(?!suburb |postcode )[^",]+ → [A-Z]{2,3}(,|$)/.test(t)) names.push("state");
+      const re = /(?:^|, )(?:(attention|addressee|phone|instructions) "|(address line) [12] "|(line 3) removed: |(suburb|postcode) )/g;
+      let m;
+      while ((m = re.exec(t))) names.push(m[1] || (m[2] && "street") || (m[3] && "address line 3") || m[4]);
+    });
+    return [...new Set(names)].join(", ");
+  }
+  function noteHtml(p) {
+    const note = p.note || "Waiting";
+    const at = note.indexOf("Changed: ");
+    const full = [p.fixedState, p.fitted].filter(Boolean).join(", ");
+    if (at < 0 || !full) return esc(note);
+    return esc(note.slice(0, at)) + '<span class="nsh-ship-changed" title="' + esc(full) + '">' + esc(note.slice(at)) + "</span>";
+  }
+
   function drawJob(work, title) {
     fill(
       title,
@@ -2703,7 +2725,7 @@
             const link = p.iff ? ' <a href="/app/accounting/transactions/itemship.nl?id=' + esc(p.iff.id) + '" target="_blank">' + esc(p.iff.tranid) + "</a>" : "";
             // Customer as pasted from the tracker (NetSuite's name if the row had none).
             const customer = p.row.customer || (p.rec && p.rec.customer) || "";
-            return '<tr class="' + cls + '"><td>' + orderLink(p) + link + (pkgText(p.row) ? '<br><span class="nsh-ship-pkgs">' + esc(pkgText(p.row)) + "</span>" : "") + "</td><td>" + esc(customer) + "</td><td>" + esc(p.code) + "</td><td>" + copyable(p.connote) + "</td><td>" + copyable(p.invoice && p.invoice.tranid) + "</td><td>" + esc(p.note || "Waiting") + "</td></tr>";
+            return '<tr class="' + cls + '"><td>' + orderLink(p) + link + (pkgText(p.row) ? '<br><span class="nsh-ship-pkgs">' + esc(pkgText(p.row)) + "</span>" : "") + "</td><td>" + esc(customer) + "</td><td>" + esc(p.code) + "</td><td>" + copyable(p.connote) + "</td><td>" + copyable(p.invoice && p.invoice.tranid) + "</td><td>" + noteHtml(p) + "</td></tr>";
           })
           .join("") +
         "</table><div id=\"nsh-ship-after\"></div>"
@@ -2815,8 +2837,8 @@
         p.note = p.result === "dry"
           ? "Dry run OK: " + p.dryResult.status + ", " + p.dryResult.method + (p.dryResult.carrier ? " (" + p.dryResult.carrier + ")" : "") + ", " + p.dryResult.packages + " packages, " + p.dryResult.weight + " kg." + (p.dryOnline ? " Online fulfilment" + (p.dryOnline.includes(";") ? "s " : " ") + p.dryOnline + "." : "") + " Not saved."
           : "Done" + (p.noBill ? ", not billed (no Bill button on the order), packing slip printed" : "") + (p.listAfter ? ", now " + p.listAfter : "");
-        if (p.fixedState) p.note += " (address fixed: " + p.fixedState + ")";
-        if (p.fitted) p.note += " (changed to fit the courier: " + p.fitted + ")";
+        const changed = changedWords(p);
+        if (changed) p.note += (p.note.endsWith(".") ? " " : ". ") + "Changed: " + changed;
       } catch (err) {
         p.result = "failed";
         // Say how far it got, from what's done (e.g. a page that timed out).
@@ -2943,7 +2965,7 @@
   // ---------- start ----------
 
   if (window.__nshShipTest) {
-    Object.assign(window.__nshShipTest, { shortName, fitPhone, fitLines, fitToCourier, limitsOf, courierOfMethod, parseRows, methodFor, sleeveCode, pkgFor, sameCustomer, plan, pasteBack, family, stateFromPostcode, badState, stateCodeOf, fixState, openPage, nextLoad, formReady, readFulfilment, saveFulfilment, waitConnote, runOrder, shipAsCustom, billInBackgroundTab, canFill, filledLine, queuePrint, flushPrints, mergeForManual, restoreJob, leftToDo, chillCheck, suburbKey });
+    Object.assign(window.__nshShipTest, { changedWords, noteHtml, shortName, fitPhone, fitLines, fitToCourier, limitsOf, courierOfMethod, parseRows, methodFor, sleeveCode, pkgFor, sameCustomer, plan, pasteBack, family, stateFromPostcode, badState, stateCodeOf, fixState, openPage, nextLoad, formReady, readFulfilment, saveFulfilment, waitConnote, runOrder, shipAsCustom, billInBackgroundTab, canFill, filledLine, queuePrint, flushPrints, mergeForManual, restoreJob, leftToDo, chillCheck, suburbKey });
     return;
   }
   // For checking the suburb/postcode rules against the live Chill list (read-only).
