@@ -51,7 +51,7 @@ function buildPage() {
     overdueColour: "#fbe3e3",
     connote: true,
     tidy: true,
-    tools: { pending: true, online: true, shipOrders: true, bulkOpen: true, bulkWaves: true, bulkPrint: true, copyRow: true, homeBox: true, helperMenu: true, clickCopy: true },
+    tools: { pending: true, online: true, picking: true, shipOrders: true, bulkOpen: true, bulkWaves: true, bulkPrint: true, copyRow: true, homeBox: true, helperMenu: true, clickCopy: true },
   };
   const METHODS = [
     ["58051", "Chill Refrigerated Transport - General"],
@@ -66,6 +66,7 @@ function buildPage() {
   const TOOLS = [
     ["pending", "Pending Orders page"],
     ["online", "Online Orders page"],
+    ["picking", "Pending Picking page"],
     ["shipOrders", "Ship Orders"],
     ["bulkOpen", "Bulk Open"],
     ["bulkWaves", "Bulk Waves"],
@@ -419,11 +420,12 @@ function buildPage() {
   // Shortcuts: the tools in the Home box and Helper menu, in order, plus links of your own.
   // Keep in step with content.js TOOL_PAGES. null = the usual list.
   const SHORTCUT_TOOLS = [
-    ["pending", "Pending Orders"], ["online", "Online Orders"], ["bulkWaves", "Bulk Waves"], ["bulkPrint", "Bulk Print Picking Tickets"],
+    ["pending", "Pending Orders"], ["online", "Online Orders"], ["picking", "Pending Picking"], ["bulkWaves", "Bulk Waves"], ["bulkPrint", "Bulk Print Picking Tickets"],
     ["shipOrders", "Ship Orders"], ["bulkOpen", "Bulk Open"],
   ];
-  const usualShortcuts = () => SHORTCUT_TOOLS.map(([key]) => ({ key, home: true, menu: true }));
-  // Every tool once, in saved order, new tools at the end; own links kept as they are.
+  const usualShortcut = (key) => ({ key, home: key !== "picking", menu: true }); // Pending Picking: Helper menu only
+  const usualShortcuts = () => SHORTCUT_TOOLS.map(([key]) => usualShortcut(key));
+  // Every tool once, in saved order, new tools after the one they follow above; own links kept.
   function shortcutList() {
     const out = [];
     (Array.isArray(S.shortcuts) ? S.shortcuts : usualShortcuts()).forEach((r) => {
@@ -431,7 +433,11 @@ function buildPage() {
       if (r.url !== undefined) out.push(r);
       else if (SHORTCUT_TOOLS.some((t) => t[0] === r.key) && !out.some((x) => x.key === r.key)) out.push(r);
     });
-    SHORTCUT_TOOLS.forEach(([key]) => out.some((x) => x.key === key) || out.push({ key, home: true, menu: true }));
+    SHORTCUT_TOOLS.forEach(([key], i) => {
+      if (out.some((x) => x.key === key)) return;
+      const before = i ? out.findIndex((x) => x.key === SHORTCUT_TOOLS[i - 1][0]) : -1;
+      out.splice(before < 0 ? out.length : before + 1, 0, usualShortcut(key));
+    });
     return out;
   }
   const netsuiteLink = (u) => /^\/(?!\/)/.test(u) || /^https:\/\/[\w.-]+\.netsuite\.com\//i.test(u);

@@ -179,7 +179,26 @@
     });
   });
 
-  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  // Once a tab has been hidden for about a minute, Chrome runs a timer set from inside another
+  // timer (5 deep) only once a minute, so every wait in a run took up to 60 s (7/12/2026).
+  // Passing each wait's end through a message starts the count again. Waits are never shorter.
+  const sleep = (() => {
+    const plain = (ms) => new Promise((r) => setTimeout(r, ms));
+    if (typeof window.MessageChannel !== "function") return plain;
+    const ch = new window.MessageChannel();
+    const due = [];
+    ch.port1.onmessage = () => {
+      const r = due.shift();
+      if (r) r();
+    };
+    return (ms) =>
+      new Promise((r) =>
+        setTimeout(() => {
+          due.push(r);
+          ch.port2.postMessage(0);
+        }, ms)
+      );
+  })();
   function esc(s) {
     return String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
   }
@@ -362,6 +381,7 @@
   let lkTurn = 0;
   let lkWin = null;
   let lkLoading = null;
+  let lkMs = 0; // how long the look-ups page took to load, outside a run
   const unitsLeft = (w) => {
     try {
       return w.nlapiGetContext().getRemainingUsage();
@@ -385,13 +405,16 @@
         document.body.appendChild(lkFrame);
       }
       const stamp = "nshlookups=" + Date.now();
+      const began = Date.now();
+      const alone = !running;
       lkFrame.src = "/app/common/search/search.nl?searchtype=Transaction&" + stamp;
-      for (let i = 0; i < 60; i++) {
+      for (let i = 0; i < 180; i++) {
         await sleep(500);
         try {
           const w = lkFrame.contentWindow;
           if (w.location.search.includes(stamp) && w.document.readyState === "complete" && w.nlapiSearchRecord && unitsLeft(w) > 0) {
             lkWin = w;
+            if (alone && !running && !document.hidden) lkMs = Date.now() - began;
             break;
           }
         } catch (e) {}
@@ -604,6 +627,59 @@
     });
   }
 
+  // ---------- keeping up on a slower PC (7/12/2026) ----------
+  // Three orders at once means three NetSuite pages loading together. A good PC gets through
+  // the list sooner that way; on a slow one every page crawled and orders ran out of time.
+  // So the waits below are long (they cost nothing when pages load normally), and a run that
+  // sees slow pages takes on fewer orders at once. Orders already started always carry on.
+  const PAGE_WAIT = 180000;
+  const SAVE_WAIT = 240000;
+  const PACE_KEY = "nshShipPace"; // { n, at }: this PC's last lower number, tried again after a good run
+  const SLOW_PAGE = 30000; // a good laptop took up to 23 s with three loading together
+  const QUICK_PAGE = 15000;
+  const pace = { n: 3, on: false, loads: 0, slowest: 0, dropped: false };
+  function savedPace() {
+    try {
+      const v = JSON.parse(localStorage.getItem(PACE_KEY) || "null");
+      if (v && v.n >= 1 && v.n < WORKERS && Date.now() - v.at < 7 * 86400000) return Math.floor(v.n);
+    } catch (e) {}
+    return 0;
+  }
+  function savePace(n) {
+    try {
+      if (n >= WORKERS) localStorage.removeItem(PACE_KEY);
+      else localStorage.setItem(PACE_KEY, JSON.stringify({ n, at: Date.now() }));
+    } catch (e) {}
+  }
+  function paceStart() {
+    let n = savedPace() || WORKERS;
+    // The look-ups page loaded on its own before the run (under 3 s on a good laptop).
+    if (lkMs >= 18000) n = 1;
+    else if (lkMs >= 9000) n = Math.min(n, 2);
+    Object.assign(pace, { n, on: true, loads: 0, slowest: 0, dropped: false });
+  }
+  // was = how many at once when the page started loading, so pages loading together only
+  // bring the number down by one between them. A very slow page goes straight to one.
+  function slowPage(ms, was, limit) {
+    if (!pace.on || ms < limit) return;
+    const n = Math.max(1, Math.min(pace.n, ms >= limit * 2 ? 1 : was - 1));
+    if (n === pace.n) return;
+    pace.n = n;
+    pace.dropped = true;
+    savePace(n);
+  }
+  function pageTook(ms, was) {
+    if (!pace.on) return;
+    pace.loads++;
+    pace.slowest = Math.max(pace.slowest, ms);
+    slowPage(ms, was, SLOW_PAGE);
+  }
+  function paceEnd() {
+    const n = savedPace();
+    if (n && !pace.dropped && pace.loads && pace.slowest < QUICK_PAGE) savePace(n + 1);
+    pace.on = false;
+  }
+
   // ---------- the hidden frame ----------
 
   // One hidden frame per worker (several orders are worked on at once, v0.17).
@@ -620,30 +696,129 @@
   }
 
   // Resolves once the frame's next page has loaded and its scripts are up.
-  function nextLoad(timeout, what, slot) {
+  // skip (optional): true = this load isn't the page being waited for, keep waiting.
+  // The promise has cancel(): stop waiting (it then never settles).
+  // took (optional): told how long the load took, or the whole wait if it never came.
+  function nextLoad(timeout, what, slot, skip, took) {
     const f = getFrame(slot);
-    return new Promise((resolve, reject) => {
+    let cancel = () => {};
+    const began = Date.now();
+    const promise = new Promise((resolve, reject) => {
+      let stopped = false;
       const timer = setTimeout(() => {
         f.removeEventListener("load", onLoad);
+        if (took) took(Date.now() - began);
         reject(new Error("NetSuite took too long to load " + (what || "the page")));
       }, timeout || 60000);
       const onLoad = async () => {
+        if (skip && skip()) return;
         clearTimeout(timer);
         f.removeEventListener("load", onLoad);
-        const w = f.contentWindow;
-        for (let i = 0; i < 40 && !(w.document.readyState === "complete" && w.nlapiGetFieldValue); i++) await sleep(250);
-        await sleep(800); // page init scripts
-        resolve(w);
+        if (took) took(Date.now() - began);
+        try {
+          const w = f.contentWindow;
+          for (let i = 0; i < 40 && !stopped && !(w.document.readyState === "complete" && w.nlapiGetFieldValue); i++) await sleep(250);
+          if (stopped) return;
+          await sleep(800); // page init scripts
+          resolve(w);
+        } catch (e) {
+          // Chrome's own "can't reach this site" page can't be read; without this the order hung.
+          reject(new Error("the browser couldn't load " + (what || "the page")));
+        }
+      };
+      cancel = () => {
+        stopped = true;
+        clearTimeout(timer);
+        f.removeEventListener("load", onLoad);
       };
       f.addEventListener("load", onLoad);
     });
+    promise.cancel = cancel;
+    return promise;
   }
 
   async function openPage(url, what, slot) {
     const f = getFrame(slot);
-    const loaded = nextLoad(60000, what, slot);
+    // The page being left may still be loading (7/12/2026): its load, or a blank page's,
+    // isn't the one asked for.
+    let old = null;
+    try {
+      old = f.contentWindow.document;
+    } catch (e) {}
+    const was = pace.n;
+    const isOld = () => {
+      try {
+        const w = f.contentWindow;
+        return (old && w.document === old) || w.location.href === "about:blank";
+      } catch (e) {
+        return false;
+      }
+    };
+    const loaded = nextLoad(PAGE_WAIT, what, slot, isOld, (ms) => pageTook(ms, was));
     f.src = url;
     return loaded;
+  }
+
+  // NetSuite finishes setting an edit page up a second or more after it loads (longer on a slow
+  // PC, and up to a minute while this tab is hidden), so nothing is changed before that
+  // (7/12/2026). After 2 min it carries on regardless.
+  async function formReady(w) {
+    const until = Date.now() + 120000;
+    const giveUp = Date.now() + 2000; // a page without NetSuite's form tool
+    while (Date.now() < until) {
+      let has = false;
+      try {
+        has = !!(w.NS && w.NS.form && w.NS.form.isInited);
+        if (has && w.NS.form.isInited()) return true;
+      } catch (e) {}
+      if (!has && Date.now() > giveUp) return false;
+      await sleep(200);
+    }
+    return false;
+  }
+
+  // Ready Freight fills in the carrier just after its service, on NetSuite's timers, which Chrome
+  // holds back while this tab is hidden. Never Save in between: wait for it, 75 s at most.
+  async function carrierFilled(w) {
+    const text = (f) => {
+      try {
+        return w.nlapiGetFieldText(f) || "";
+      } catch (e) {
+        return "";
+      }
+    };
+    const until = Date.now() + 75000;
+    while (text("custbodyrsc_freight_carrier_service") && !text("custbodyrsc_freight_carrier") && Date.now() < until) await sleep(250);
+  }
+
+  // The item fulfilment's label link and Bill address, read without loading the page in the
+  // frame (7/12/2026: every page load runs about 8 MB of scripts). Anything missing comes
+  // back "", and the caller opens the page as before.
+  const labelLink = (doc) => [...doc.querySelectorAll("a")].find((a) => a.textContent.trim() === "Download Labels");
+  async function readFulfilment(ifId, soId) {
+    const out = { label: "", billUrl: "" };
+    const stop = new AbortController();
+    const timer = setTimeout(() => stop.abort(), 20000);
+    try {
+      const resp = await fetch("/app/accounting/transactions/itemship.nl?id=" + encodeURIComponent(ifId), { credentials: "include", cache: "no-store", signal: stop.signal });
+      if (!resp.ok) return out;
+      const doc = new DOMParser().parseFromString(await resp.text(), "text/html");
+      const link = labelLink(doc);
+      out.label = (link && link.getAttribute("href")) || "";
+      const bill = button({ document: doc }, "Bill");
+      const url = bill ? billUrlOf(bill) : "";
+      // Only a Bill address for exactly this order and fulfilment.
+      const q = new URLSearchParams(url.split("?")[1] || "");
+      if (q.get("id") === String(soId) && q.get("itemship") === String(ifId) && q.get("transform") === "salesord") out.billUrl = url;
+    } catch (e) {
+    } finally {
+      clearTimeout(timer);
+    }
+    return out;
+  }
+  function billUrlOf(bill) {
+    const m = String(bill.getAttribute("onclick") || "").match(/'(\/app\/accounting\/transactions\/custinvc\.nl[^']*)'/);
+    return m ? m[1] : "";
   }
 
   // Catch the page's alerts and confirms (they'd block the run otherwise).
@@ -658,9 +833,13 @@
   }
 
   // Red/orange message boxes NetSuite and Ready Freight show on the page.
+  const MESSAGE_BOXES = ".uir-alert-box, .uir-message-error, .uir-message-warning, .x-window, .uir-message-popup";
+  // Put away before saving again, or the old message would count against the new Save (7/12/2026).
+  function hideMessages(w) {
+    [...w.document.querySelectorAll(MESSAGE_BOXES)].forEach((e) => e.style && e.style.setProperty("display", "none", "important"));
+  }
   function pageMessages(w) {
-    const sel = ".uir-alert-box, .uir-message-error, .uir-message-warning, .x-window, .uir-message-popup";
-    return [...w.document.querySelectorAll(sel)]
+    return [...w.document.querySelectorAll(MESSAGE_BOXES)]
       .filter((e) => e.offsetParent !== null)
       .map((e) => e.innerText.replace(/\s+/g, " ").trim())
       // NetSuite's green "Confirmation ... successfully Saved" box isn't an error.
@@ -702,7 +881,9 @@
   // straight to the page the way the popup's Submit does.
   async function quickAdd(w, pkg, qty, replace) {
     const ctx = "/SuiteBundles/Bundle 311355/RSC_ReadyFreight_C_IF_Buttons";
-    const mod = await new Promise((res, rej) => w.require.config({ context: ctx })([ctx], res, rej));
+    const getMod = () => new Promise((res, rej) => w.require.config({ context: ctx })([ctx], res, rej));
+    // NetSuite's script loader can give up on a slow PC: ask once more before failing.
+    const mod = await getMod().catch(() => sleep(3000).then(getMod));
     const d = w.nlapiLookupField("customrecordrsc_freight_packagetype", pkg.type, ["custrecordrsc_freight_pkgtype_length", "custrecordrsc_freight_pkgtype_width", "custrecordrsc_freight_pkgtype_height"]);
     const fake = { focus() {}, close() {} };
     const realOpen = w.open;
@@ -726,9 +907,10 @@
       quantity: qty,
       replaceExistingPackages: replace,
     });
-    for (let i = 0; i < 20; i++) {
+    for (let i = 0; i < 80; i++) {
       await sleep(250);
       if (countPackages(w, pkg.type) >= qty) return;
+      if (i >= 19 && pageMessages(w).length) break; // refused
     }
     // Ready Freight refused it (e.g. a size or weight limit for the carrier): pass its message on.
     const msg = pageMessages(w).join(" ");
@@ -777,7 +959,7 @@
           done(res);
         }
       };
-      const timer = setTimeout(() => done({ ok: false, noAnswer: true, error: LOST_PLUGIN }), timeout || 20000);
+      const timer = setTimeout(() => done({ ok: false, noAnswer: true, error: LOST_PLUGIN }), timeout || 60000);
       window.addEventListener("message", onMsg);
       window.postMessage(Object.assign({ type: type + "-send", id }, msg), location.origin);
     });
@@ -1028,6 +1210,7 @@
     const was = w.nlapiGetFieldText("shipmethod") || "another method";
     w.nlapiSetFieldValue("shipmethod", p.method.id);
     await sleep(2000);
+    await carrierFilled(w);
     if (w.nlapiGetFieldValue("shipmethod") !== p.method.id)
       throw step(where, "Ready Freight changed the method to " + was + ", which usually means it can't use " + p.method.name + " for this address. Check the address (SOP 3)");
   }
@@ -1074,6 +1257,116 @@
     if (changes.length) s.commit();
     else s.cancel();
     return changes;
+  }
+  // ---------- fields too long for the courier (7/12/2026) ----------
+  // Ready Freight refuses the Save when a field is longer than the courier takes ("The delivery
+  // instructions length (103) exceeds the maximum (75)"). Its limits sit on each carrier's
+  // connector record, so they're read once per page and everything is made to fit before Save.
+  // These are the numbers as of 7/12/2026, used if they can't be read. 0 = no limit.
+  const INSTRUCTIONS = "custbodyrsc_freight_deliveryinstr";
+  const LIMIT_FIELDS = { addressee: "addresseemax", attention: "attentionmax", line: "addressmaxlen", phone: "phonemaxlen", instructions: "spinmaxlen" };
+  const LIMITS = {
+    1: { addressee: 40, attention: 40, line: 40, phone: 20, instructions: 128 }, // Australia Post
+    5: { addressee: 50, attention: 64, line: 128, phone: 20, instructions: 250 }, // Chill
+    7: { addressee: 40, attention: 40, line: 40, phone: 10, instructions: 75 }, // StarTrack
+    9: { addressee: 32, attention: 32, line: 96, phone: 30, instructions: 128 }, // Freeway
+  };
+  let limitsRead = false;
+  function limitsOf(carrierId) {
+    if (!limitsRead) {
+      limitsRead = true;
+      try {
+        const join = "custrecordrsc_freight_carrier_connector";
+        const keys = Object.keys(LIMIT_FIELDS);
+        const name = (k) => "custrecordrsc_freight_conn_" + LIMIT_FIELDS[k];
+        search("customrecordrsc_freight_carrier", null, keys.map((k) => col(name(k), join))).forEach((r) => {
+          const l = {};
+          keys.forEach((k) => (l[k] = Number(r.getValue(name(k), join)) || 0));
+          if (keys.some((k) => l[k])) LIMITS[r.getId()] = l;
+        });
+      } catch (err) {
+        console.warn("[NetSuite Helper] carrier limits", err);
+      }
+    }
+    return LIMITS[carrierId] || null;
+  }
+  // The same number written shorter: "+61 2 9999 9999" = "0299999999". With words or a second
+  // number in the box, the first whole number. Anything unclear is left as it is.
+  function fitPhone(text, max) {
+    const t = String(text || "").trim().replace(/(\d)\.(?=\d)/g, "$1 ");
+    if (!t || ((!max || t.length <= max) && !/[^0-9() +-]/.test(t))) return t;
+    const found = (t.match(/\+?[\d(][\d() -]*/g) || []).map((x) => x.trim()).find((x) => x.replace(/\D/g, "").length >= 8);
+    if (!found) return t;
+    let d = found.replace(/\D/g, "");
+    if (/^\(?\+/.test(found) && !d.startsWith("61")) return t; // overseas
+    if (/^61\d{9}$/.test(d)) d = "0" + d.slice(2);
+    else if (/^610\d{9}$/.test(d)) d = d.slice(2);
+    return d.length <= 10 && (!max || d.length <= max) ? d : t;
+  }
+  // Two street lines shared out again so both fit, every word kept. null = fine, or can't fit.
+  function fitLines(one, two, max) {
+    const a = String(one || "").trim();
+    const b = String(two || "").trim();
+    if (!max || (a.length <= max && b.length <= max)) return null;
+    const out = [""];
+    for (const word of (a + " " + b).split(/\s+/).filter(Boolean)) {
+      const last = out[out.length - 1];
+      if (!last) out[out.length - 1] = word;
+      else if (last.length + 1 + word.length <= max) out[out.length - 1] = last + " " + word;
+      else out.push(word);
+    }
+    return out.length <= 2 && out.every((l) => l.length <= max) ? [out[0], out[1] || ""] : null;
+  }
+  // Delivery instructions: extra spaces go first, then the end is cut at a whole word.
+  function fitInstructions(w, max) {
+    const v = String(w.nlapiGetFieldValue(INSTRUCTIONS) || "");
+    if (!max || v.length <= max) return "";
+    const tidy = v.replace(/\s+/g, " ").trim();
+    const short = tidy.length <= max ? tidy : shortName(tidy, max);
+    w.nlapiSetFieldValue(INSTRUCTIONS, short);
+    return tidy === short ? "" : 'instructions "' + tidy + '" → "' + short + '"';
+  }
+  // After the method is set, so Ready Freight has filled in the carrier. Returns what changed.
+  // If the address can't be edited here, Save still says what's wrong, as before.
+  async function fitToCourier(w) {
+    const max = limitsOf(w.nlapiGetFieldValue("custbodyrsc_freight_carrier"));
+    if (!max) return "";
+    const changes = [];
+    let s = null;
+    try {
+      s = w.nlapiEditSubrecord("shippingaddress");
+      const get = (f) => String((s && s.getFieldValue(f)) || "").trim();
+      const set = (f, label, to) => {
+        const was = get(f);
+        if (was === to) return;
+        s.setFieldValue(f, to);
+        changes.push(label + ' "' + was + '" → "' + to + '"');
+      };
+      if (s) {
+        ["attention", "addressee"].forEach((f) => max[f] && get(f).length > max[f] && set(f, f, shortName(get(f), max[f])));
+        set("addrphone", "phone", fitPhone(get("addrphone"), max.phone));
+        const lines = fitLines(get("addr1"), get("addr2"), max.line);
+        if (lines) {
+          set("addr1", "address line 1", lines[0]);
+          set("addr2", "address line 2", lines[1]);
+        }
+        if (changes.length) s.commit();
+        else s.cancel();
+      }
+    } catch (err) {
+      console.warn("[NetSuite Helper] fit to courier", err);
+      changes.length = 0;
+      try {
+        s && s.cancel();
+      } catch (e) {}
+    }
+    if (changes.length) {
+      await sleep(1500);
+      await carrierFilled(w);
+    }
+    const ins = fitInstructions(w, max.instructions);
+    if (ins) changes.push(ins);
+    return changes.join(", ");
   }
   // Also removes a third street line (23/11/2026): the couriers take two
   // ("number of address lines entered (3) exceeds the selected carrier maximum (2)").
@@ -1165,15 +1458,44 @@
   // Click Save on an item fulfilment edit page and check it really saved.
   // say (3/12/2026): progress messages while it waits for NetSuite to confirm, so the
   // table doesn't keep showing "Saving..." after the save has gone through.
-  async function saveFulfilment(w, ifId, where, slot, say) {
+  // quick (7/12/2026): only for a fulfilment that wasn't Shipped before this Save. Carries on
+  // as soon as NetSuite has started the saved page AND says Shipped, without waiting for that
+  // page to finish loading. Returns the page's load promise then, else null.
+  function shippedEarly(oldDoc, ifId, slot) {
+    let stopped = false;
+    const promise = new Promise((resolve) => {
+      (async () => {
+        for (let i = 0, looks = 0; i < 480 && looks < 3 && !stopped; i++) {
+          await sleep(250);
+          if (stopped) return;
+          let started = false;
+          try {
+            const now = getFrame(slot).contentWindow;
+            started = now.document !== oldDoc && /\/itemship\.nl$/.test(now.location.pathname);
+          } catch (e) {}
+          if (!started) continue;
+          looks++;
+          try {
+            if (lookupField("itemfulfillment", ifId, "statusref") === "shipped") return resolve("early");
+          } catch (e) {}
+          await sleep(1000);
+        }
+      })();
+    });
+    return { promise, stop: () => (stopped = true) };
+  }
+  async function saveFulfilment(w, ifId, where, slot, say, quick) {
     const tell = typeof say === "function" ? say : () => {};
     const said = catchDialogs(w);
     const saveBtn = w.document.getElementById("btn_multibutton_submitter") || w.document.getElementById("submitter");
     if (!saveBtn) throw step(where, "no Save button on the item fulfilment");
-    const loaded = nextLoad(120000, "the saved item fulfilment", slot);
+    const oldDoc = w.document;
+    const loaded = nextLoad(SAVE_WAIT, "the saved item fulfilment", slot);
     loaded.catch(() => {});
     saveBtn.click();
-    const res = await Promise.race([loaded, sleep(8000).then(() => null)]);
+    const early = quick ? shippedEarly(oldDoc, ifId, slot) : { promise: new Promise(() => {}), stop() {} };
+    const res = await Promise.race([loaded.catch(() => null), early.promise, sleep(8000).then(() => null)]);
+    if (res === "early") return { loaded };
     if (!res) {
       let msg = "";
       try {
@@ -1189,18 +1511,36 @@
           cut = shortenNames(w, Number(tooLong[1]));
         } catch (e) {}
         if (cut.length) {
+          early.stop();
+          loaded.cancel();
+          hideMessages(w);
           tell("Name too long for the courier, shortened: " + cut.join(", ") + ". Saving again...");
-          return saveFulfilment(w, ifId, where, slot, say);
+          return saveFulfilment(w, ifId, where, slot, say, quick);
+        }
+      }
+      // The same for delivery instructions (7/12/2026), if they weren't made to fit before Save.
+      const longIns = msg && msg.match(/delivery instructions length \(\d+\) exceeds the maximum \((\d+)\)/i);
+      if (longIns && !w.__nshInsCut) {
+        w.__nshInsCut = true;
+        const cut = fitInstructions(w, Number(longIns[1]));
+        if (String(w.nlapiGetFieldValue(INSTRUCTIONS) || "").length <= Number(longIns[1])) {
+          early.stop();
+          loaded.cancel();
+          hideMessages(w);
+          tell("Delivery instructions too long for the courier, shortened" + (cut ? ": " + cut : "") + ". Saving again...");
+          return saveFulfilment(w, ifId, where, slot, say, quick);
         }
       }
       if (msg) {
+        early.stop();
         leavePage(w);
         throw step(where, reason(msg));
       }
       try {
-        await loaded;
+        if ((await Promise.race([loaded, early.promise])) === "early") return { loaded };
       } catch (e) {}
     }
+    early.stop();
     // NetSuite decides, not the page address: after Save the saved fulfilment can
     // show at the edit address (that wrongly failed 6 good saves, 23/11/2026).
     // 27/11/2026: three good-looking saves weren't saved (done by hand after). With several
@@ -1228,7 +1568,7 @@
     };
     if (!shipped && stillEditing(fw) && !pageMessages(fw).length && !said.length) {
       tell("Not shipped yet, pressing Save again...");
-      const again = nextLoad(120000, "the saved item fulfilment", slot);
+      const again = nextLoad(SAVE_WAIT, "the saved item fulfilment", slot);
       again.catch(() => {});
       (fw.document.getElementById("btn_multibutton_submitter") || fw.document.getElementById("submitter")).click();
       try {
@@ -1249,6 +1589,31 @@
       const page = stillEditing(fw) ? " (NetSuite stayed on the edit page after Save)" : "";
       throw step(where, (reason(msg) || "the item fulfilment didn't save") + page);
     }
+    return null;
+  }
+
+  // The connote after a Save. It can come a little after Shipped, so look for about 12 s; if the
+  // saved page was still loading, never give up before it has loaded plus 4 s.
+  async function waitConnote(ifId, saved) {
+    const look = () => lookupField("itemfulfillment", ifId, "custbodyrsc_freight_carrier_consid") || "";
+    let c = look();
+    for (let i = 0; !c && i < 6; i++) {
+      await sleep(2000);
+      c = look();
+    }
+    if (!c && saved) {
+      try {
+        await saved.loaded;
+      } catch (e) {}
+      await sleep(4000);
+      c = look();
+    }
+    return c;
+  }
+  // Done with a saved page that may still be loading: stop it, so it doesn't slow the PC down.
+  function dropPage(saved, slot) {
+    if (saved) saved.loaded.cancel();
+    getFrame(slot).src = "about:blank";
   }
 
   // ---------- one order ----------
@@ -1281,11 +1646,13 @@
 
     // 1. Ship (skipped if NetSuite already shows it shipped).
     let justSaved = false;
+    let saved = null; // the saved page, if it was still loading when the order carried on
     let f =w2f(lookupField("itemfulfillment", ifId, ["statusref", "custbodyrsc_freight_carrier_consid"]));
     if (f.statusref !== "shipped") {
       say("Opening " + p.iff.tranid + "...");
       let w = await openPage(ifUrl + "&e=T", "the item fulfilment (edit)", slot);
       if (!w.nlapiSetFieldValue) throw step("Shipping", "the item fulfilment didn't open in edit mode");
+      await formReady(w);
       // A state typed as a word ("Queensland") makes Ready Freight fall back to Aus Post Express as
       // soon as the method is set, so fix the address first (4/12/2026: it was fixed after the
       // packages, Ready Freight had already switched, and 2 pallets failed Aus Post's limits).
@@ -1297,7 +1664,9 @@
       await sleep(1200);
       w.nlapiSetFieldValue("shipmethod", p.method.id);
       await sleep(2000);
+      await carrierFilled(w);
       if (w.nlapiGetFieldValue("shipmethod") !== p.method.id) throw step("Shipping", "couldn't set the shipping method");
+      p.fitted = await fitToCourier(w);
       say("Adding packages...");
       if (countPackages(w)) throw step("Shipping", "it already has Ready Freight packages, check it by hand");
       if (p.row.plt) await quickAdd(w, pkgFor(p.row, "PLT"), p.row.plt, true);
@@ -1320,7 +1689,7 @@
         return "dry";
       }
       say("Saving...");
-      await saveFulfilment(w, ifId, "Shipping", slot, say);
+      saved = await saveFulfilment(w, ifId, "Shipping", slot, say, true);
       justSaved = true;
       if (p.row.courier !== "PICKUP") say("Shipped. Getting the connote...");
     }
@@ -1358,7 +1727,7 @@
       const submit = w.document.getElementById("submitter") || button(w, "Submit");
       if (!submit) throw step("Shipped, not billed", "Aus Post Express instead of the courier, and the void page had no Submit button. Void it and fix the address (" + addr + ") by hand");
       catchDialogs(w);
-      const voided = nextLoad(60000, "the page after voiding", slot);
+      const voided = nextLoad(PAGE_WAIT, "the page after voiding", slot);
       submit.click();
       await voided;
       await sleep(1500);
@@ -1370,6 +1739,8 @@
     // Aus Post Express is only a problem when nobody chose it (it's Ready Freight's fallback
     // for a bad address). Picked in the Method box on purpose: leave it.
     const wantAusPost = /AUSTRALIA POST|EXPRESS POST/i.test((p.method && p.method.name) || "");
+    // The connote first: an Aus Post one that came late would get past the check below.
+    if (justSaved && p.row.courier !== "PICKUP") await waitConnote(ifId, saved);
     let rf = carrierOf(ifId);
     if (p.row.courier !== "PICKUP" && !d.labels) {
       if (isAusPost(rf) && rf.custbodyrsc_freight_carrier_consid && !wantAusPost) await voidAndStop();
@@ -1379,11 +1750,14 @@
         say("Checking the address state...");
         const w = await openPage(ifUrl + "&e=T", "the item fulfilment (edit)", slot);
         if (!w.nlapiSetFieldValue) throw step("Shipped, no consignment, not billed", "the item fulfilment didn't open in edit mode");
+        await formReady(w);
         const fixed = await fixStateWhenReady(w, "Shipped, no consignment, not billed", p.row.courier === "PICKUP", p.row.courier === "CHILL", nameMax(p.row.courier));
         if (fixed) p.fixedState = fixed;
         w.nlapiSetFieldValue("shipmethod", p.method.id);
         await sleep(2000);
+        await carrierFilled(w);
         if (w.nlapiGetFieldValue("shipmethod") !== p.method.id) throw step("Shipped, no consignment, not billed", "couldn't set the shipping method to " + p.method.name);
+        p.fitted = await fitToCourier(w);
         const want = p.row.plt + p.row.ctn;
         if (countPackages(w) !== want) {
           if (p.row.plt) await quickAdd(w, pkgFor(p.row, "PLT"), p.row.plt, true);
@@ -1407,23 +1781,28 @@
     if (p.row.courier !== "PICKUP") {
       if (!consid) {
         await sleep(4000);
-        consid = lookupField("itemfulfillment", ifId, "custbodyrsc_freight_carrier_consid");
+        rf = carrierOf(ifId);
+        consid = rf.custbodyrsc_freight_carrier_consid;
+        if (consid && !d.labels && isAusPost(rf) && !wantAusPost) await voidAndStop();
       }
       if (!consid) throw step("Shipped, no consignment, not billed", "no Consignment ID after saving");
       p.connote = consid;
-
+    }
+    if (justSaved) dropPage(saved, slot);
+    let page = null; // label link and Bill address, read once for both
+    if (p.row.courier !== "PICKUP") {
       // 3. Labels: the item fulfilment's Download Labels link.
       if (!d.labels) {
         say("Getting the labels...");
-        let w = getFrame(slot).contentWindow;
-        if (!/itemship\.nl/.test(w.location.pathname) || /e=T/.test(w.location.search)) w = await openPage(ifUrl, "the item fulfilment", slot);
-        let link = [...w.document.querySelectorAll("a")].find((a) => a.textContent.trim() === "Download Labels");
-        if (!link) {
-          w = await openPage(ifUrl, "the item fulfilment", slot); // refresh once
-          link = [...w.document.querySelectorAll("a")].find((a) => a.textContent.trim() === "Download Labels");
+        page = await readFulfilment(ifId, p.rec.id);
+        let href = page.label;
+        for (let i = 0; i < 2 && !href; i++) {
+          const w = await openPage(ifUrl, "the item fulfilment", slot); // refreshed once
+          const link = labelLink(w.document);
+          href = (link && link.getAttribute("href")) || "";
         }
-        if (!link) throw step("Shipped, labels not printed, not billed", "no Download Labels link on the item fulfilment");
-        const url = new URL(link.getAttribute("href"), location.href);
+        if (!href) throw step("Shipped, labels not printed, not billed", "no Download Labels link on the item fulfilment");
+        const url = new URL(href, location.href);
         const name = "Labels_" + p.row.so + "_" + consid + ".pdf";
         // The link points at NetSuite's extforms host; the same file path works on this
         // host with the login, so the PDF can be checked before printing.
@@ -1458,9 +1837,11 @@
     if (!inv) {
       const notBilled = p.row.courier === "PICKUP" ? "Shipped, not billed" : "Shipped, labels printed, not billed";
       say("Billing: opening the invoice...");
-      const w = await openPage(ifUrl, "the item fulfilment", slot);
-      const bill = button(w, "Bill");
-      if (!bill) {
+      if (!page) page = await readFulfilment(ifId, p.rec.id);
+      let billUrl = page.billUrl;
+      // Not found that way: open the page. Only the real page decides there's no Bill button.
+      const bill = billUrl ? null : button(await openPage(ifUrl, "the item fulfilment", slot), "Bill");
+      if (!billUrl && !bill) {
         // Nothing to bill on this order (no Bill button, e.g. a replacement on a cash sale):
         // print its packing slip instead and finish it, not billed (25/11/2026).
         if (!d.paper) {
@@ -1475,8 +1856,7 @@
       // The Bill button goes to custinvc.nl?...transform=salesord&itemship=<IF>. Open that
       // in a pop-up window, not the hidden frame: NetSuite's invoice set-up script crashes
       // inside a frame (NLDropdown, 23/11/2026), so its Save would never work there.
-      const m = String(bill.getAttribute("onclick") || "").match(/'(\/app\/accounting\/transactions\/custinvc\.nl[^']*)'/);
-      const billUrl = m ? m[1] : "/app/accounting/transactions/custinvc.nl?id=" + encodeURIComponent(p.rec.id) + "&memdoc=0&transform=salesord&e=T&itemship=" + encodeURIComponent(ifId) + "&whence=";
+      if (!billUrl) billUrl = billUrlOf(bill) || "/app/accounting/transactions/custinvc.nl?id=" + encodeURIComponent(p.rec.id) + "&memdoc=0&transform=salesord&e=T&itemship=" + encodeURIComponent(ifId) + "&whence=";
       getFrame(slot).src = "about:blank";
       // A background tab first (25/11/2026): it saves itself and closes. If the extension
       // can't open one, the pop-up below as before.
@@ -1578,7 +1958,7 @@
       }
       const save = w.document.getElementById("btn_multibutton_submitter") || w.document.getElementById("submitter");
       if (!save) throw step("Pick tasks", "no Save button on the pick task");
-      const saved = nextLoad(60000, "the saved pick task", slot);
+      const saved = nextLoad(PAGE_WAIT, "the saved pick task", slot);
       save.click();
       await saved;
       await sleep(800);
@@ -1611,6 +1991,7 @@
     say("Opening " + iff.tranid + "...");
     const w = await openPage(url + "&e=T", "the item fulfilment (edit)", slot);
     if (!w.nlapiSetFieldValue) throw step("Marking shipped", iff.tranid + " didn't open in edit mode");
+    await formReady(w);
     say("Setting " + iff.tranid + " Shipped, Custom...");
     w.nlapiSetFieldValue("shipstatus", "C");
     await sleep(1200);
@@ -1627,9 +2008,9 @@
       return info;
     }
     say("Saving " + iff.tranid + "...");
-    await saveFulfilment(w, iff.id, "Marking shipped", slot, say);
+    const saved = await saveFulfilment(w, iff.id, "Marking shipped", slot, say, true);
     say(iff.tranid + " Shipped.");
-    getFrame(slot).src = "about:blank";
+    dropPage(saved, slot);
     return "done";
   }
 
@@ -1664,7 +2045,7 @@
   async function billInBackgroundTabOnce(billUrl, notBilled, findInvoice, say) {
     const billKey = Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
     const key = "nshBill:" + billKey;
-    const open = await toExtension("nsh-tab-open", { url: billUrl + "#nshbill=" + billKey }, 15000);
+    const open = await toExtension("nsh-tab-open", { url: billUrl + "#nshbill=" + billKey }, 45000);
     if (open && open.noAnswer) throw step(notBilled, LOST_PLUGIN); // not the pop-up: it would only be blocked
     if (!open || !open.ok || !open.tabId) return null;
     const state = () => {
@@ -1675,6 +2056,21 @@
       }
     };
     let inv = null;
+    // Wakes as soon as the invoice tab reports (7/12/2026); the 1 s timer is only the back-up,
+    // since Chrome can slow timers right down while this tab is hidden.
+    let news = false;
+    let wake = null;
+    const onReport = (e) => {
+      if (e.key !== key) return;
+      news = true;
+      if (wake) wake();
+    };
+    const nextReport = async (ms) => {
+      if (!news) await Promise.race([sleep(ms), new Promise((r) => (wake = r))]);
+      news = false;
+      wake = null;
+    };
+    window.addEventListener("storage", onReport);
     try {
       say("Billing: invoice opening in a background tab...");
       // No NetSuite lookups while waiting (26/11/2026): each lookup from this page uses up
@@ -1682,17 +2078,29 @@
       // Usage Limit Exceeded"). The invoice tab says when it has saved (localStorage, free);
       // then the invoice is looked up once (a few tries, a few seconds apart).
       const started = Date.now();
+      const was = pace.n;
+      let savingAt = 0;
       let savedAt = 0;
       for (;;) {
-        await sleep(1000);
+        await nextReport(1000);
         const st = state();
         if (st && st.state === "error") {
+          // It reports an error when the Save takes over 25 s, which a slow PC can do, so look
+          // once before failing the order.
+          try {
+            inv = findInvoice();
+          } catch (e) {}
+          if (inv) break;
           const said = (st.msgs || []).join(" ");
           const err = step(notBilled, reason(said) || "the invoice didn't save. Check the sales order for an invoice before Retry");
           err.usageLimit = /usage limit|USAGE_LIMIT/i.test(said);
           throw err;
         }
-        if (st && st.state === "saving") say("Billing: saving the invoice...");
+        if (st && st.state === "saving" && !savingAt) {
+          savingAt = Date.now();
+          slowPage(savingAt - started, was, SLOW_PAGE * 2);
+          say("Billing: saving the invoice...");
+        }
         if (st && st.state === "saved") {
           if (!savedAt) savedAt = Date.now();
           if ((inv = findInvoice())) break;
@@ -1700,13 +2108,15 @@
           if (Date.now() - savedAt > 20000) throw step(notBilled, "the invoice tab saved, but NetSuite doesn't show the invoice yet. Check the sales order before Retry");
           continue;
         }
-        const limit = st && st.state === "saving" ? 120000 : 90000;
-        if (Date.now() - started > limit) {
+        // Longer than autobill.js waits (4 min to load, then 2.5 min to save), so it reports first.
+        if (Date.now() - (savingAt || started) > (savingAt ? 180000 : 270000)) {
           // Last look before giving up (one lookup), in case the tab couldn't report back.
           if ((inv = findInvoice())) break;
           throw step(notBilled, st && st.state === "saving" ? "the invoice didn't save in time. Check the sales order for an invoice before Retry" : "the invoice page didn't finish loading. Nothing was billed, so Retry is safe");
         }
-      }    } finally {
+      }
+    } finally {
+      window.removeEventListener("storage", onReport);
       toExtension("nsh-tab-close", { tabId: open.tabId }, 5000);
       try {
         localStorage.removeItem(key);
@@ -2181,14 +2591,14 @@
   }
 
   async function helperReady() {
-    const res = await toExtension("nsh-autoprint-state", {}, 8000);
+    const res = await toExtension("nsh-autoprint-state", {}, 20000);
     return res.ok && res.state === "running" ? "" : res.error || "The AutoPrint helper isn't running (AP? on the extension button).";
   }
 
   async function start(plans, text, dry) {
     const work = plans.filter((p) => p.action === "ship");
     // Is the plugin still reachable from this page? (Any answer will do, even "AutoPrint is off".)
-    const ping = await toExtension("nsh-autoprint-state", {}, 4000);
+    const ping = await toExtension("nsh-autoprint-state", {}, 15000);
     if (ping.noAnswer) {
       alert("Ship orders: the plugin was updated while this page was open, so this page can't reach it. Nothing was shipped.\n\nRefresh the page, then paste the list and try again.");
       return;
@@ -2329,14 +2739,17 @@
     const manual = !dry && !autoPrintOn();
     const send = manual ? async () => {} : undefined;
     manualPdfs = null;
-    const title = () => (dry ? "Dry Run: " : "Shipping: ") + finishedCount + " of " + work.length + " done";
+    paceStart();
+    const title = () =>
+      (dry ? "Dry Run: " : "Shipping: ") + finishedCount + " of " + work.length + " done" + (pace.on && pace.n < Math.min(WORKERS, todo.length) ? " (pages are loading slowly, so " + pace.n + " at a time)" : "");
     let nextTodo = 0;
     // If NetSuite still says its usage limit was hit, no more orders are started: the
     // rest would only fail too. They're left for Retry Failed.
     let limitHit = false;
     const worker = async (slot) => {
       await sleep(slot * 1500); // stagger the start so the pages don't all load at once
-      while (nextTodo < todo.length && !limitHit) {
+      // Slot 0 always carries on; the others stop taking orders when fewer are done at once.
+      while (nextTodo < todo.length && !limitHit && slot < pace.n) {
         const k = todo[nextTodo++];
         await oneOrder(work[k], slot);
         if (work[k].result === "failed" && /usage limit|USAGE_LIMIT/i.test(work[k].note || "")) limitHit = true;
@@ -2403,6 +2816,7 @@
           ? "Dry run OK: " + p.dryResult.status + ", " + p.dryResult.method + (p.dryResult.carrier ? " (" + p.dryResult.carrier + ")" : "") + ", " + p.dryResult.packages + " packages, " + p.dryResult.weight + " kg." + (p.dryOnline ? " Online fulfilment" + (p.dryOnline.includes(";") ? "s " : " ") + p.dryOnline + "." : "") + " Not saved."
           : "Done" + (p.noBill ? ", not billed (no Bill button on the order), packing slip printed" : "") + (p.listAfter ? ", now " + p.listAfter : "");
         if (p.fixedState) p.note += " (address fixed: " + p.fixedState + ")";
+        if (p.fitted) p.note += " (changed to fit the courier: " + p.fitted + ")";
       } catch (err) {
         p.result = "failed";
         // Say how far it got, from what's done (e.g. a page that timed out).
@@ -2419,6 +2833,7 @@
         } catch (e) {}
       }
     }
+    paceEnd();
     running = false;
     window.__nshBusy = false;
     window.onbeforeunload = null;
@@ -2528,7 +2943,7 @@
   // ---------- start ----------
 
   if (window.__nshShipTest) {
-    Object.assign(window.__nshShipTest, { shortName, courierOfMethod, parseRows, methodFor, sleeveCode, pkgFor, sameCustomer, plan, pasteBack, family, stateFromPostcode, badState, stateCodeOf, fixState, canFill, filledLine, queuePrint, flushPrints, mergeForManual, restoreJob, leftToDo, chillCheck, suburbKey });
+    Object.assign(window.__nshShipTest, { shortName, fitPhone, fitLines, fitToCourier, limitsOf, courierOfMethod, parseRows, methodFor, sleeveCode, pkgFor, sameCustomer, plan, pasteBack, family, stateFromPostcode, badState, stateCodeOf, fixState, openPage, nextLoad, formReady, readFulfilment, saveFulfilment, waitConnote, runOrder, shipAsCustom, billInBackgroundTab, canFill, filledLine, queuePrint, flushPrints, mergeForManual, restoreJob, leftToDo, chillCheck, suburbKey });
     return;
   }
   // For checking the suburb/postcode rules against the live Chill list (read-only).

@@ -66,9 +66,18 @@
   });
   const HOME = /\/app\/center\/card\.nl$/i.test(location.pathname);
   const SEARCH_ID = (location.search.match(/[?&]searchid=(\d+)(?:&|$)/) || [])[1];
+  // Pending Picking (7/12/2026): orders with a wave that isn't finished. No saved search: the
+  // Helper menu opens the Pending Orders search with nshpage=picking and its list is swapped for
+  // this one. With the tool off in Settings that address is just the Pending Orders page.
+  const PICKING = {
+    id: "picking", style: "picking", tool: "picking", searchIds: [], title: "Pending Picking", file: "Pending-Picking", picking: true,
+    keys: { view: "nshPickingView", layout: "nshPickingLayout", home: "nshHomePickingView", homeLayout: "nshHomePickingLayout" },
+    stockAfter: [], facts: false, syncSettings: false,
+  };
+  const ON_PICKING = !HOME && /[?&]nshpage=picking(&|$)/.test(location.search) && !toolOff("picking");
   if (HOME) PROFILES.forEach((p) => !toolOff(p.tool) && pendingPage(p));
   else {
-    const p = PROFILES.find((x) => x.searchIds.includes(SEARCH_ID));
+    const p = ON_PICKING ? PICKING : PROFILES.find((x) => x.searchIds.includes(SEARCH_ID));
     if (p && !toolOff(p.tool)) pendingPage(p);
   }
 
@@ -417,10 +426,157 @@
     facts = out;
     return out;
   }
-  const FLAG_WORD = { notconfirmed: "Not confirmed", approval: "Pending approval", dept: "Department to check", nostart: "Not started", waved: "Waved", fulfilled: "Fulfilled" };
+
+  // ---------- Pending Picking (7/12/2026) ----------
+  // { order: { id, isTO, status, date, name, entity, dept, memo, waves: [{ id, no, date }], done, total, started } }
+  // Waves still Released or In Progress, on orders with something left to ship. A wave is left
+  // out once it's over in practice: never started but the order was fulfilled after it (the
+  // Fulfill button), or started and something made after it has already shipped. NetSuite's
+  // ids go up in order, so a fulfilment with a higher id than the wave came after it.
+  let picks = null;
+  let picksCut = false; // NetSuite gives 1000 results at most
+  const PICK_STATUSES = ["B", "D", "E"].reduce((a, s) => a.concat("SalesOrd:" + s, "TrnfrOrd:" + s), []);
+  function loadPicks() {
+    const find = (type, filters, cols) => window.nlapiSearchRecord(type, null, filters, cols) || [];
+    const by = (n) => new window.nlobjSearchColumn(n, null, "group");
+    const inBatches = (list, n, fn) => {
+      for (let i = 0; i < list.length; i += n) fn(list.slice(i, i + n));
+    };
+    const found = find(
+      "transaction",
+      [["type", "anyof", "Wave"], "AND", ["status", "anyof", ["Wave:B", "Wave:C"]], "AND", ["appliedtotransaction.status", "anyof", PICK_STATUSES]],
+      [by("internalid"), by("tranid"), by("statusref"), by("trandate"), by("appliedtotransaction")]
+    );
+    picksCut = found.length >= 1000;
+    let waves = found.map((r) => ({
+      id: r.getValue("internalid", null, "group"),
+      no: r.getValue("tranid", null, "group"),
+      date: r.getValue("trandate", null, "group"),
+      started: /progress/i.test(r.getText("statusref", null, "group") || ""),
+      order: r.getValue("appliedtotransaction", null, "group"),
+    }));
+    const made = {};
+    inBatches([...new Set(waves.map((w) => w.order))], 200, (ids) =>
+      find("transaction", [["type", "anyof", "ItemShip"], "AND", ["mainline", "is", "T"], "AND", ["createdfrom", "anyof", ids]], [col("createdfrom"), col("statusref")]).forEach((r) => {
+        const o = r.getValue("createdfrom");
+        (made[o] = made[o] || []).push({ id: Number(r.getId()), shipped: /shipped/i.test(r.getValue("statusref") || "") });
+      })
+    );
+    waves = waves.filter((w) => !(made[w.order] || []).some((f) => f.id > Number(w.id) && (f.shipped || !w.started)));
+    const tasks = {};
+    inBatches([...new Set(waves.map((w) => w.id))], 200, (ids) =>
+      find("picktask", [["wavename", "anyof", ids]], [by("wavename"), by("status"), new window.nlobjSearchColumn("internalid", null, "count")]).forEach((r) => {
+        const t = (tasks[r.getValue("wavename", null, "group")] = tasks[r.getValue("wavename", null, "group")] || { done: 0, total: 0 });
+        const n = Number(r.getValue("internalid", null, "count")) || 0;
+        t.total += n;
+        // A picked item's task stays In Progress until the wave finishes, so only Ready is still to pick.
+        if (r.getValue("status", null, "group") !== "READY") t.done += n;
+      })
+    );
+    const out = {};
+    inBatches([...new Set(waves.map((w) => w.order))], 200, (ids) =>
+      find("transaction", [["internalid", "anyof", ids], "AND", ["mainline", "is", "T"]], [col("tranid"), col("type"), col("statusref"), col("shipdate"), col("entity"), col("department"), col("memo"), col("transferlocation")]).forEach((r) => {
+        const so = String(r.getValue("tranid") || "").toUpperCase();
+        if (!so || out[so]) return;
+        const isTO = r.getValue("type") === "TrnfrOrd";
+        const mine = waves.filter((w) => w.order === String(r.getId())).sort((a, b) => Number(a.id) - Number(b.id));
+        const sum = (k) => mine.reduce((n, w) => n + (tasks[w.id] ? tasks[w.id][k] : 0), 0);
+        out[so] = {
+          id: r.getId(), isTO, waves: mine, done: sum("done"), total: sum("total"),
+          started: mine.some((w) => w.started) || sum("done") > 0,
+          status: r.getText("statusref") || "", date: r.getValue("shipdate") || "", dept: r.getText("department") || "", memo: r.getValue("memo") || "",
+          // A transfer order's name is the store it's going to.
+          name: (isTO ? r.getText("transferlocation") : r.getText("entity")) || "", entity: isTO ? "" : r.getValue("entity") || "",
+        };
+      })
+    );
+    return out;
+  }
+  function pickText(p) {
+    const n = p.total + (p.total === 1 ? " pick" : " picks");
+    if (!p.started) return "Not started" + (p.total ? ", " + n : "");
+    return p.total ? p.done + " of " + p.total + " picked" : "Started";
+  }
+  const PICK_COLS = ["Edit | View", "Status", "Ship Date", "Document Number", "Name", "Department", "Memo", "Wave", "Wave Date", "Picking"];
+  function pickCells(so, p) {
+    const page = "/app/accounting/transactions/" + (p.isTO ? "trnfrord" : "salesord") + ".nl?id=" + encodeURIComponent(p.id);
+    const link = (href, text) => '<a class="dottedlink" href="' + esc(href) + '">' + esc(text) + "</a>";
+    return [
+      link(page + "&e=T", "Edit") + " | " + link(page, "View"),
+      esc(p.status),
+      esc(p.date),
+      link(page, so),
+      p.entity ? link("/app/common/entity/entity.nl?id=" + encodeURIComponent(p.entity), p.name) : esc(p.name),
+      esc(p.dept),
+      esc(p.memo),
+      p.waves.map((w) => link("/app/accounting/transactions/wave.nl?id=" + encodeURIComponent(w.id), w.no)).join(", "),
+      esc([...new Set(p.waves.map((w) => w.date))].join(", ")),
+      '<span class="' + (p.started ? "nsh-prog-wave" : "nsh-prog-none") + '">' + esc(pickText(p)) + "</span>",
+    ];
+  }
+  // The search's own table, emptied, so the views, sections and exports all work on it.
+  function pickTable() {
+    let table = document.getElementById("div__body");
+    if (!table) {
+      // The search found nothing, so NetSuite drew no list.
+      const box = document.createElement("div");
+      box.className = "uir-list-body-wrapper";
+      box.innerHTML = '<table id="div__body" class="uir-list-body" style="width:100%"></table>';
+      (document.getElementById("body_actions") || document.getElementById("body") || document.body).appendChild(box);
+      table = box.firstChild;
+    }
+    table.innerHTML =
+      '<thead><tr class="uir-list-headerrow">' +
+      PICK_COLS.map((c) => '<td class="listheadertd listheadertextb uir-list-header-td"><div class="listheader">' + esc(c) + "</div></td>").join("") +
+      "</tr></thead><tbody></tbody>";
+    return table;
+  }
+  function pickMessage(table, text) {
+    table.tBodies[0].innerHTML = '<tr class="nsh-pick-message"><td colspan="' + PICK_COLS.length + '">' + esc(text) + "</td></tr>";
+  }
+  async function startPicking() {
+    const total = (text) => {
+      const t = document.getElementById("uir-total-count");
+      if (t) t.textContent = text;
+    };
+    const h1 = document.querySelector("h1.uir-list-name") || document.querySelector(".uir-page-title h1");
+    if (h1) h1.textContent = P.title;
+    document.title = P.title + " - NetSuite";
+    document.body.classList.add("nsh-picking");
+    hideCriteriaButtons();
+    hookExcelButton();
+    const table = pickTable();
+    total("");
+    pickMessage(table, "Getting the waves from NetSuite...");
+    document.documentElement.classList.remove("nsh-picking-wait");
+    for (let i = 0; i < 20 && !window.nlapiSearchRecord; i++) await sleep(300);
+    await sleep(50);
+    try {
+      picks = loadPicks();
+    } catch (err) {
+      console.warn("[NetSuite Helper] pending picking", err);
+      return pickMessage(table, "Couldn't get the waves from NetSuite. Refresh the page to try again. (" + ((err && (err.message || (err.getDetails && err.getDetails()))) || err) + ")");
+    }
+    const orders = Object.keys(picks);
+    total("Total: " + orders.length);
+    if (!orders.length) return pickMessage(table, "No orders are waiting to be picked.");
+    table.tBodies[0].innerHTML = orders
+      .map((so) => '<tr class="uir-list-row-tr uir-list-row-even">' + pickCells(so, picks[so]).map((c, i) => '<td class="' + (i ? "listtext" : "listtextctr") + ' uir-list-row-cell">' + c + "</td>").join("") + "</tr>")
+      .join("");
+    const rows = readRows();
+    draw(rows, {});
+    groupRows(rows, today());
+    addViewField();
+    applyLayout(layoutNow());
+    applyFilter(rows, {}, today());
+    if (picksCut) toast("There are over 1000 unfinished waves, so some orders aren't listed");
+  }
+
+  const FLAG_WORD = { pickwait: "Picking not started", pickpart: "Picking started", so: "Sales orders", to: "Transfer orders", notconfirmed: "Not confirmed", approval: "Pending approval", dept: "Department to check", nostart: "Not started", waved: "Waved", fulfilled: "Fulfilled" };
   const flagWord = (k) => (k.startsWith("chan:") ? k.slice(5).split(" : ").pop() : FLAG_WORD[k] || k);
   const isKkb = (chan) => !chan || !KKB_CHANS.length || matchesName(chan, KKB_CHANS);
   function flagsOf(so) {
+    if (P.picking) return picks && picks[so] ? [picks[so].started ? "pickpart" : "pickwait", picks[so].isTO ? "to" : "so"] : [];
     const f = facts && facts[so];
     if (!f) return [];
     const out = [];
@@ -433,6 +589,10 @@
   }
   // Summary groups: [{ key, label, n, bad }]. Department and channel counts only when there are some.
   function flagCounts(rows) {
+    if (P.picking) {
+      const of = (key, label) => ({ key, label, n: rows.filter((r) => flagsOf(r.so).includes(key)).length });
+      return [[of("pickwait", "Not Started"), of("pickpart", "Started")], [of("so", "Sales Orders"), of("to", "Transfer Orders")]];
+    }
     if (!facts) return [[{ key: "", label: "Checks", n: 0, wait: true }]];
     const n = {};
     rows.forEach((r) => flagsOf(r.so).forEach((k) => (n[k] = (n[k] || 0) + 1)));
@@ -581,8 +741,31 @@
     picked(type, value) ? ' title="Showing only these. Click to hide them instead."' : notPicked(type, value) ? ' title="Hiding these. Click to show everything again."' : ' title="Click to show only these. Click again to hide them."';
   // Ship date range (3/12/2026): filter.from / filter.to as yyyy-mm-dd, either may be empty.
   const hasDates = (f) => !!(f && (f.from || f.to));
-  // Search words (3/12/2026): filter.q, every word must be somewhere in the row.
-  const searchWords = (f) => String((f && f.q) || "").toLowerCase().split(/\s+/).filter(Boolean);
+  // Search (3/12/2026): filter.q. Commas (or ; or new lines) mean any of these (7/12/2026);
+  // within one, every word must be somewhere in the row. Several order numbers with only
+  // spaces between them, or pasted run together, are any of these too.
+  const isOrderNo = (w) => /^(?:[a-z]{2,3})?\d{5,}$/.test(w);
+  function searchTerms(q) {
+    const out = [];
+    String(q || "")
+      .toLowerCase()
+      .replace(/(\d{5,})(?=[st]o\d{5,})/g, "$1,") // SO123456SO123457
+      .split(/[;\n\r\t]+|,(?!\d{3}(?!\d))|(?<=\d{4}),/) // not the comma in 1,250.00
+      .forEach((part) => {
+        const words = part.split(/\s+/).filter(Boolean);
+        const orders = words.filter(isOrderNo);
+        if (orders.length < 2) return words.length && out.push(words);
+        const rest = words.filter((w) => !isOrderNo(w));
+        orders.forEach((o) => out.push(rest.concat(o)));
+      });
+    return out;
+  }
+  const searchWords = (f) => searchTerms(f && f.q);
+  // For headings and file names: long lists are cut to the first few.
+  const searchText = (max) => {
+    const terms = searchWords(filter);
+    return terms.length <= max ? '"' + filter.q + '"' : '"' + terms.slice(0, max).map((t) => t.join(" ").toUpperCase()).join(", ") + '" + ' + (terms.length - max) + " more";
+  };
   const keepFilter = (f) => (f.bucket.length || f.stock.length || f.dept.length || f.flag.length || (f.memo || []).length || anyNot(f) || hasDates(f) || searchWords(f).length ? f : null);
   function setSearch(q) {
     const f = filter || { bucket: [], stock: [], dept: [], flag: [] };
@@ -619,6 +802,7 @@
 
   function applyFilter(rows, stock, t) {
     const shown = {};
+    const terms = searchWords(filter);
     rows.forEach((r) => {
       let show = true;
       if (filter) {
@@ -638,10 +822,9 @@
         if (filter.from && (r.day == null || r.day < isoDay(filter.from))) show = false;
         if (filter.to && (r.day == null || r.day > isoDay(filter.to))) show = false;
         // Whole row, stock lines included (textContent also has the full stock list).
-        const words = searchWords(filter);
-        if (words.length) {
+        if (terms.length) {
           const hay = (r.tr.textContent || "").toLowerCase();
-          if (!words.every((w) => hay.includes(w))) show = false;
+          if (!terms.some((words) => words.every((w) => hay.includes(w)))) show = false;
         }
       }
       r.tr.style.display = show ? "" : "none";
@@ -784,7 +967,7 @@
       r.tr.classList.toggle("nsh-overdue-row", b === "overdue");
     });
 
-    drawStock(rows, stock);
+    if (!P.picking) drawStock(rows, stock);
     if (P.facts) drawFacts(rows, stock);
 
     labelCells(rows);
@@ -830,7 +1013,7 @@
     const when = (showStat("orders", "") && !HIDDEN.has("orders") ? [["Orders", String(rows.length)]] : []).concat(
       BUCKETS.filter((b) => (b !== "nodate" || counts[b]) && showStat("bucket", b)).map((b) => [LABELS[b], count("bucket", b, counts[b], b === "overdue")])
     );
-    const stockCols = stock
+    const stockCols = P.picking ? [] : stock
       ? [["Stock Short", count("stock", "short", stockCounts.short, true), "short"], ["Not Committed", count("stock", "uncommitted", stockCounts.uncommitted), "uncommitted"], ["Stock Ready", count("stock", "ready", stockCounts.ready), "ready"]]
           .concat(stockCounts.check ? [["Stock to Check", count("stock", "check", stockCounts.check), "check"]] : [])
           .filter((c) => showStat("stock", c[2]))
@@ -840,7 +1023,7 @@
       .sort((a, b) => depts[b] - depts[a])
       .map((d) => [d.split(" : ").pop(), count("dept", d, depts[d])]);
     const memoCols = MEMO_TAGS.filter((tag) => showStat("memo", tag)).map((tag) => [tag, count("memo", tag, rows.filter((r) => memoHas(r, tag)).length)]);
-    const flagTables = P.facts ? flagCounts(rows, stock).map((grp) => table(grp.filter((x) => x.wait || showStat("flag", x.key)).map((x) => [x.label, x.wait ? '<span class="nsh-stat-zero">Checking...</span>' : count("flag", x.key, x.n, x.bad)]))).join("") : "";
+    const flagTables = P.facts || P.picking ? flagCounts(rows, stock).map((grp) => table(grp.filter((x) => x.wait || showStat("flag", x.key)).map((x) => [x.label, x.wait ? '<span class="nsh-stat-zero">Checking...</span>' : count("flag", x.key, x.n, x.bad)]))).join("") : "";
     const body = panel.querySelector(".uir-filters-body");
     body.innerHTML =
       '<div class="nsh-stats-tables">' + table(when.concat(stockCols)) + flagTables + table(memoCols) + table(deptCols) + "</div>" +
@@ -885,7 +1068,7 @@
     if (filter.flag.length) parts.push(filter.flag.map(flagWord).join(", "));
     if ((filter.memo || []).length) parts.push("Memo: " + filter.memo.join(", "));
     if (hasDates(filter)) parts.push(datesText(filter));
-    if (searchWords(filter).length) parts.push('Search: "' + filter.q + '"');
+    if (searchWords(filter).length) parts.push("Search: " + searchText(10));
     return parts.join("  \u00b7  ");
   }
   // Hidden counts (the second click), in words: "Samples, Stock Short".
@@ -917,7 +1100,7 @@
     if (filter.flag.length) parts.push(filter.flag.map((v) => flagWord(v).toLowerCase()).join(" or "));
     if ((filter.memo || []).length) parts.push(filter.memo.join(" or ").toLowerCase());
     if (hasDates(filter)) parts.push(datesText(filter).replace(/^Ship date /, "").replace(/\/(\d{4})/g, ""));
-    if (searchWords(filter).length) parts.push('"' + filter.q + '"');
+    if (searchWords(filter).length) parts.push(searchText(3));
     notWords(true).forEach((w) => parts.push("not " + w));
     return parts.join(", ");
   }
@@ -1066,7 +1249,8 @@
             ["copy", "Copy tracker rows, " + what],
             ["standard", "NetSuite standard export"],
           ];
-    dropMenu(button, choices, (choice) => {
+    // NetSuite's own exports would give the search behind this page, not the picking list.
+    dropMenu(button, P.picking ? choices.filter((c) => c[0] !== "standard") : choices, (choice) => {
         if (choice === "standard") {
           passThrough = true;
           button.click();
@@ -1093,7 +1277,7 @@
             const d = new Date();
             const when = String(d.getDate()).padStart(2, "0") + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + d.getFullYear();
             ex.download(P.title + (filter ? " - " + filterLabel() : "") + " " + when + ".xlsx");
-          }, { stock: stockTexts() });
+          }, P.picking ? {} : { stock: stockTexts() });
         }
     });
   }
@@ -1135,7 +1319,7 @@
       .filter((d) => showStat("dept", d))
       .sort((a, b) => depts[b] - depts[a])
       .map((d) => [d.split(" : ").pop(), String(depts[d])]);
-    const flags = P.facts ? flagCounts(rows, lastStock).map((grp) => grp.filter((x) => x.n && showStat("flag", x.key)).map((x) => [x.label, String(x.n)])).filter((g) => g.length) : [];
+    const flags = P.facts || P.picking ? flagCounts(rows, lastStock).map((grp) => grp.filter((x) => x.n && showStat("flag", x.key)).map((x) => [x.label, String(x.n)])).filter((g) => g.length) : [];
     // Memo words too (5/12/2026), like the page's Summary.
     const memo = MEMO_TAGS.filter((tag) => showStat("memo", tag)).map((tag) => [tag, String(rows.filter((r) => memoHas(r, tag)).length)]).filter((c) => c[1] !== "0");
     return [when].concat(flags, memo.length ? [memo] : [], [dept]);
@@ -1342,7 +1526,7 @@
     // doc date / name / status dept amount / memo / stock, other columns full width.
     const CARD_W = 330, CARD_GAP = 10, PER_ROW = 4, CP = 12;
     const at = (n) => snap.cols.findIndex((c) => c.name.toUpperCase() === n);
-    const iDoc = at("DOCUMENT NUMBER"), iDate = at("SHIP DATE"), iName = at("NAME"), iStatus = at("STATUS"), iDept = at("DEPARTMENT"), iAmount = at("AMOUNT"), iMemo = at("MEMO");
+    const iDoc = at("DOCUMENT NUMBER"), iDate = at("SHIP DATE"), iName = at("NAME"), iStatus = at("STATUS"), iDept = at("DEPARTMENT"), iAmount = at(P.picking ? "WAVE" : "AMOUNT"), iMemo = at("MEMO");
     const iStock = snap.cols.findIndex(isStock);
     const known = [iDoc, iDate, iName, iStatus, iDept, iAmount, iMemo, iStock];
     const LABEL_FONT = f(10), DOC_FONT = f(14, 700);
@@ -1571,7 +1755,7 @@
             text(b.status, cx, yy + 14, CELL_FONT, "#333");
             text("DEPARTMENT", cx + 150, yy, LABEL_FONT, "#6f6f6f");
             b.dept.forEach((t, j) => text(t, cx + 150, yy + 14 + j * LINE, CELL_FONT, "#333"));
-            text("AMOUNT", l.x + CARD_W - CP, yy, LABEL_FONT, "#6f6f6f", "right");
+            text(P.picking ? "WAVE" : "AMOUNT", l.x + CARD_W - CP, yy, LABEL_FONT, "#6f6f6f", "right");
             text(b.amount, l.x + CARD_W - CP, yy + 14, CELL_FONT, "#333", "right");
           } else if (b.kind === "stock") {
             text("STOCK", cx, yy, f(10, 700), "#333");
@@ -1932,7 +2116,8 @@
   function layoutNow() {
     let v = "normal";
     try {
-      v = localStorage.getItem(LAYOUT_KEY) || "normal";
+      // Pending Picking starts in the view picked on Pending Orders.
+      v = localStorage.getItem(LAYOUT_KEY) || (P.picking && localStorage.getItem("nshPendingLayout")) || "normal";
     } catch (e) {}
     return LAYOUTS.some((l) => l[0] === v) ? v : "normal";
   }
@@ -1964,6 +2149,7 @@
       "AMT INCL. GST": "amount", "PO/CHECK NUMBER": "memo", PROGRESS: "mini",
       CUSTOMER: "mini", "AMT EX GST": "mini", "CREATED BY": "mini", "SALES REP": "mini", "WO REQUIRED": "mini", "COMMIT CONFIRMED (KKB)": "mini", DATE: "mini", "CHANNEL CATEGORY.": "mini",
     });
+  if (P.picking) Object.assign(TILE_AREAS, { WAVE: "amount", "WAVE DATE": "mini", PICKING: "mini" });
   function labelCells(rows) {
     const head = resultsTable().querySelector("tr.uir-list-headerrow");
     if (!head) return;
@@ -2056,7 +2242,8 @@
       const panel = document.getElementById("nsh-stats-panel");
       if (panel) panel.querySelector(".uir-filters-body").appendChild(field);
     }
-    addStockLabelField(field);
+    if (P.picking) addDatesField(field);
+    else addStockLabelField(field);
   }
   // "Stock" field (Code + name / Code / Name): a copy of the View field just made.
   function addStockLabelField(viewField) {
@@ -2140,7 +2327,7 @@
     field.innerHTML =
       '<span class="smalltextnolink uir-label" style="display:block">Search</span>' +
       '<span class="uir-field" style="display:inline-flex;align-items:center;gap:6px;font-size:12px">' +
-      '<input type="search" aria-label="Search the list" placeholder="Customer, order, memo, item..." style="height:22px;width:220px;font-size:12px;border:1px solid #ccc;border-radius:2px;padding:0 6px;color:#333">' +
+      '<input type="search" aria-label="Search the list" placeholder="' + (P.picking ? "Customer, order, wave, memo..." : "Customer, order, memo, item...") + '" style="height:22px;width:220px;font-size:12px;border:1px solid #ccc;border-radius:2px;padding:0 6px;color:#333">' +
       ' <a href="#" class="dottedlink nsh-search-clear">Clear</a></span>';
     const lab = after.querySelector(".uir-label");
     if (lab) field.querySelector(".uir-label").className = lab.className;
@@ -2157,6 +2344,15 @@
     box.addEventListener("input", () => {
       clearTimeout(timer);
       timer = setTimeout(apply, 250);
+    });
+    // A pasted column (one order per line): the box would run the lines together.
+    box.addEventListener("paste", (e) => {
+      const text = (e.clipboardData && e.clipboardData.getData("text/plain")) || "";
+      const lines = text.split(/[\r\n\t]+/).map((x) => x.trim()).filter(Boolean);
+      if (lines.length < 2) return;
+      e.preventDefault();
+      box.setRangeText(lines.join(", "), box.selectionStart, box.selectionEnd, "end");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
     });
     // NetSuite's form would take Enter as a submit (and rerun the search): keep it here.
     box.addEventListener("keydown", (e) => {
@@ -2534,7 +2730,7 @@
 
   if (window.__nshStatsTest) {
     Object.assign(window.__nshStatsTest, { dayOf, bucket, isSamples, togglePick, picked, notPicked, statClass, showingText, filterLabel, keepFilter,
-      getFilter: () => filter, setFilter: (f) => (filter = f), passes: (r, stock, t) => {
+      loadPicks: () => (picks = loadPicks()), pickText, pickCells, flagCounts, setSearch, searchTerms, getFilter: () => filter, setFilter: (f) => (filter = f), passes: (r, stock, t) => {
         // applyFilter without the page: does this row show?
         const tr = { style: {}, textContent: r.text || "" };
         const row = Object.assign({ tr }, r);
@@ -2545,6 +2741,7 @@
     return;
   }
   if (onHome) startHome();
+  else if (P.picking) startPicking();
   else start();
   }
 })();

@@ -218,13 +218,15 @@
     { key: "pending", name: "Pending Orders", what: "Not printed yet, by ship date, with stock", url: "/app/common/search/searchresults.nl?searchid=146970&whence=" },
     // The company's online search (4/12/2026); the plugin adds Commit Confirmed and the other checks itself.
     { key: "online", name: "Online Orders", what: "Non-Shopify online orders, with stock and checks", url: "/app/common/search/searchresults.nl?searchid=146261&whence=" },
+    // Helper menu only unless ticked for the Home box in Settings (7/12/2026).
+    { key: "picking", name: "Pending Picking", what: "Waved, not finished being picked", url: "/app/common/search/searchresults.nl?searchid=146970&whence=&nshpage=picking", home: false },
     { key: "bulkWaves", name: "Bulk Waves", what: "Paste TOs/SOs, make a wave each, in list order", url: "/app/accounting/wms/orderrelease/searchform/searchorders.nl" },
     { key: "bulkPrint", name: "Bulk Print Picking Tickets", what: "Paste TOs/SOs, one stamped PDF in list order", url: "/app/accounting/print/printform.nl?trantype=salesord&printtype=pickingticket&method=print&title=Picking+Tickets" },
     { key: "shipOrders", name: "Ship Orders", what: "Paste tracker rows, ship, bill and print", url: "/app/common/search/search.nl?searchtype=Transaction&Transaction_TYPE=ItemShip#nsh-ship-panel" },
     { key: "bulkOpen", name: "Bulk Open", what: "Paste numbers, open each in a new tab", url: "/app/common/search/search.nl?searchtype=Transaction&Transaction_TYPE=ItemShip#nsh-open-panel" },
   ];
   // Order, Home box / Helper menu on or off, and links of your own come from Settings
-  // (4/12/2026). Every tool shows once, new tools at the end; own links only to NetSuite pages.
+  // (4/12/2026). Every tool shows once, new tools after the one they follow here; own links only to NetSuite pages.
   const netsuiteLink = (u) => /^\/(?!\/)/.test(u) || /^https:\/\/[\w.-]+\.netsuite\.com\//i.test(u);
   const escHtml = (x) => String(x == null ? "" : x).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
   function shortcutList() {
@@ -239,7 +241,11 @@
       const t = TOOL_PAGES.find((x) => x.key === r.key);
       if (t && !out.some((x) => x.key === t.key)) out.push(Object.assign({}, t, { home: r.home !== false, menu: r.menu !== false }));
     });
-    TOOL_PAGES.forEach((t) => out.some((x) => x.key === t.key) || out.push(Object.assign({}, t, { home: true, menu: true })));
+    TOOL_PAGES.forEach((t, i) => {
+      if (out.some((x) => x.key === t.key)) return;
+      const before = i ? out.findIndex((x) => x.key === TOOL_PAGES[i - 1].key) : -1;
+      out.splice(before < 0 ? out.length : before + 1, 0, Object.assign({}, t, { home: t.home !== false, menu: true }));
+    });
     return out.filter((t) => !t.key || toolOn(t.key));
   }
   const toolPages = (where) => shortcutList().filter((t) => t[where]);

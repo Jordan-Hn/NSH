@@ -537,3 +537,10 @@ table.nsh-view-tiles tr#totalRow { display: none !important; }
    each line on one line; longer names wrap with the rest indented under the item. */
 table.nsh-view-large .nsh-stock-codes .nsh-stock-line { white-space: nowrap; }
 table.nsh-view-large .nsh-stock-all:not(.nsh-stock-codes) .nsh-stock-line { padding-left: 1.2em; text-indent: -1.2em; }
+
+/* Pending Picking page (7/12/2026): drawn on a saved search's page, so that search's own list is
+   hidden until ours is ready, and the parts that only work on that search stay hidden. */
+html.nsh-picking-wait #body { visibility: hidden !important; }
+body.nsh-picking .page-title-menu, body.nsh-picking .uir-list-email, body.nsh-picking .uir-extreme-list-edit-field { display: none !important; }
+body.nsh-picking #uir-filters-body > .uir-field-wrapper { display: none !important; }
+tr.nsh-pick-message > td { padding: 24px 16px !important; font-size: 14px; color: #555; }

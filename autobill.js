@@ -55,15 +55,14 @@
       .filter((t, i, a) => t && a.indexOf(t) === i)
       .slice(0, 5);
   put(key, { state: "loading" });
-  let tries = 0;
+  const opened = Date.now();
   const wait = setInterval(() => {
-    tries++;
     let ready = false;
     try {
       ready = document.readyState === "complete" && window.NS && window.NS.form && window.NS.form.isInited();
     } catch (e) {}
     if (!ready) {
-      if (tries > 360) {
+      if (Date.now() - opened > 240000) {
         clearInterval(wait);
         put(key, { state: "error", msgs: ["the invoice page didn't finish loading"].concat(said) });
       }
@@ -78,14 +77,22 @@
     } catch (e) {}
     put(key, { state: "saving" });
     setTimeout(() => {
+      // Chrome says when the page starts to leave, which means the Save has been sent.
+      let sent = false;
+      window.addEventListener("beforeunload", () => (sent = true));
       save.click();
+      const pressed = Date.now();
       // Still on this page a while later = NetSuite didn't save it: pass on what it said.
-      setTimeout(() => {
+      // Sent with nothing said: NetSuite is still working, so wait up to 2.5 min (7/12/2026).
+      const check = () => {
+        const msgs = said.concat(pageMessages());
+        if (sent && !msgs.length && Date.now() - pressed < 150000) return setTimeout(check, 5000);
         try {
           sessionStorage.removeItem("nshBillKey");
         } catch (e) {}
-        put(key, { state: "error", msgs: said.concat(pageMessages()) });
-      }, 25000);
+        put(key, { state: "error", msgs });
+      };
+      setTimeout(check, 25000);
     }, 500);
   }, 250);
 })();
