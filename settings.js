@@ -36,6 +36,7 @@ function buildPage() {
     pendingView: "normal",
     onlineView: "normal",
     stockLabel: "both",
+    shortPercent: false,
     overdueGrace: 0,
     tomorrowSection: true,
     soonDays: 0,
@@ -495,7 +496,7 @@ function buildPage() {
     });
     drawPaperwork();
     drawCouriers();
-    drawSummaryPicks("status", SUM_BASE.concat([["flag:nowave", "Printed, no wave"]]));
+    drawSummaryPicks("status", SUM_BASE.concat([["flag:haswave", "Has a wave"], ["flag:nowave", "Printed, no wave"]]));
     drawSummaryPicks("online", SUM_ONLINE);
     drawSearchPages();
     drawShortcuts();

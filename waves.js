@@ -577,6 +577,14 @@
   // item fulfilment and no wave). With no KBH lines, it's the warehouse with the most lines.
   // Returns { order: { id, name, mixed, other: ["item (warehouse)"] } }; other = what the wave leaves out.
   const isSleeve = (type, name) => type === "InvtPart" && /\bsleeves?\b/i.test(name || "");
+  // NetSuite gives at most 1000 rows per search and says nothing about the rest (8/12/2026: with 20
+  // big orders, two that had a wave looked like they didn't). A full answer = ask again in halves.
+  function searchAll(list, run) {
+    const res = run(list) || [];
+    if (res.length < 1000 || list.length < 2) return res;
+    const half = list.length >> 1;
+    return searchAll(list.slice(0, half), run).concat(searchAll(list.slice(half), run));
+  }
   const shortPlace = (name) => String(name || "").split(" : ").pop();
   function lookupLocations(ids) {
     const loc = {};
@@ -586,12 +594,12 @@
     for (let i = 0; i < all.length; i += 40) {
       const chunk = all.slice(i, i + 40);
       const seen = {};
-      (window.nlapiSearchRecord(
+      searchAll(chunk, (some) => window.nlapiSearchRecord(
         "transaction",
         null,
-        [["internalid", "anyof", chunk], "AND", ["mainline", "is", "F"], "AND", ["item.type", "anyof", ["InvtPart", "Assembly", "Kit"]], "AND", ["quantity", "notequalto", "0"], "AND", ["closed", "is", "F"]],
+        [["internalid", "anyof", some], "AND", ["mainline", "is", "F"], "AND", ["item.type", "anyof", ["InvtPart", "Assembly", "Kit"]], "AND", ["quantity", "notequalto", "0"], "AND", ["closed", "is", "F"]],
         [new window.nlobjSearchColumn("location"), new window.nlobjSearchColumn("type"), new window.nlobjSearchColumn("item"), new window.nlobjSearchColumn("type", "item"), new window.nlobjSearchColumn("quantity"), new window.nlobjSearchColumn("quantitypicked"), new window.nlobjSearchColumn("quantityshiprecv")]
-      ) || []).forEach((r) => {
+      )).forEach((r) => {
         const o = byId[r.getId()];
         const id = r.getValue("location");
         if (!o || !id) return;
@@ -625,6 +633,9 @@
   // 7/12/2026: several orders go in one Submit (commitBatch). The page opens with an empty list
   // (an order number that doesn't exist): unfiltered, it lists every open order and takes 10+ seconds.
   const COMMIT_PATH = "/app/accounting/transactions/orderreallocation.nl?si_orderrefnum=NSH0";
+  // It lists one warehouse at a time and opens on KBH, so orders at Online were never found
+  // (9/12/2026): place = the warehouse the order is waved at.
+  const commitPath = (place) => COMMIT_PATH + (place ? "&si_location=" + encodeURIComponent(place) : "");
 
   // { order: { lines, qty } } for orders with stock not committed yet (left out when it's all committed).
   // Sales orders: every stock line. Transfer orders: their SHIPPING lines (where NetSuite keeps the commitment).
@@ -638,12 +649,12 @@
     const idList = list.map((o) => ids[o]);
     for (let i = 0; i < idList.length; i += 200) {
       const C = (n, j) => new window.nlobjSearchColumn(n, j);
-      (window.nlapiSearchRecord(
+      searchAll(idList.slice(i, i + 200), (some) => window.nlapiSearchRecord(
         "transaction",
         null,
-        [["internalid", "anyof", idList.slice(i, i + 200)], "AND", ["mainline", "is", "F"], "AND", ["item.type", "anyof", ["InvtPart", "Assembly"]], "AND", ["closed", "is", "F"]],
+        [["internalid", "anyof", some], "AND", ["mainline", "is", "F"], "AND", ["item.type", "anyof", ["InvtPart", "Assembly"]], "AND", ["closed", "is", "F"]],
         [C("tranid"), C("quantity"), C("quantitycommitted"), C("quantityshiprecv"), C("transactionlinetype"), C("item"), C("type", "item")]
-      ) || []).forEach((r) => {
+      )).forEach((r) => {
         const o = byId[r.getId()];
         if (!o) return;
         if (o.startsWith("TO") && r.getValue("transactionlinetype") !== "SHIPPING") return;
@@ -705,7 +716,7 @@
   // list after a Submit don't move the pages still to do.
   // -> { tried: { order: lines ticked }, notes, whole }. Orders not in tried are left for commitOrder,
   // and so is every order when it stopped before the last page (whole false).
-  async function commitBatch(orders, ids, dry, say) {
+  async function commitBatch(orders, ids, dry, say, place) {
     const tried = {};
     const notes = {};
     const byId = {};
@@ -733,7 +744,7 @@
         if (fr) fr.remove();
         fr = commitFrame();
         const loaded = frameLoaded(fr, 40000);
-        fr.src = COMMIT_PATH;
+        fr.src = commitPath(place);
         document.body.appendChild(fr);
         if (!(await loaded)) return null;
         w = fr.contentWindow;
@@ -805,11 +816,11 @@
 
   // Commits one order's lines on Commit Orders in a hidden frame.
   // -> { ok, note }. dry (nshWavesDryRun = "1") ticks the lines but doesn't Submit.
-  async function commitOrder(order, id, dry) {
+  async function commitOrder(order, id, dry, place) {
     const fr = commitFrame();
     try {
       let loaded = frameLoaded(fr, 40000);
-      fr.src = COMMIT_PATH;
+      fr.src = commitPath(place);
       document.body.appendChild(fr);
       if (!(await loaded)) return { ok: false, note: "Commit Orders didn't load." };
       let w = fr.contentWindow;
@@ -874,27 +885,32 @@
   }
 
   // Commits the orders together, any left over one at a time, then checks NetSuite again (the commit can take a moment).
+  // loc = { order: { id } }, the warehouse each one is waved at: one warehouse after the other.
   // -> { order: note } for anything still not fully committed.
-  async function commitOrders(orders, ids, say) {
+  async function commitOrders(orders, ids, say, loc) {
     const dry = runDry || localStorage.getItem("nshWavesDryRun") === "1";
     const notes = {};
-    let tried = {};
-    let whole = true;
-    if (orders.length > 1) {
-      say("Committing stock: finding the " + orders.length + " orders...");
-      const all = await commitBatch(orders, ids, dry, say);
-      tried = all.tried;
-      whole = all.whole;
-      Object.assign(notes, all.notes);
-      if (dry) Object.keys(tried).forEach((o) => (notes[o] = "Dry run: " + tried[o] + " line" + (tried[o] === 1 ? "" : "s") + " ticked on Commit Orders, not submitted."));
-    }
-    const rest = orders.filter((o) => !tried[o] || (!whole && !notes[o]));
-    for (let k = 0; k < rest.length; k++) {
-      const o = rest[k];
-      say("Committing stock: " + o + " (" + (k + 1) + " of " + rest.length + ")...");
-      const r = await commitOrder(o, ids[o], dry);
-      // Partly done already: the check below says what's left, not an empty Commit Orders list.
-      if ((!r.ok && !tried[o]) || r.dry) notes[o] = r.note;
+    const placeOf = (o) => ((loc || {})[o] || {}).id || "";
+    for (const place of [...new Set(orders.map(placeOf))]) {
+      const here = orders.filter((o) => placeOf(o) === place);
+      let tried = {};
+      let whole = true;
+      if (here.length > 1) {
+        say("Committing stock: finding the " + here.length + " orders...");
+        const all = await commitBatch(here, ids, dry, say, place);
+        tried = all.tried;
+        whole = all.whole;
+        Object.assign(notes, all.notes);
+        if (dry) Object.keys(tried).forEach((o) => (notes[o] = "Dry run: " + tried[o] + " line" + (tried[o] === 1 ? "" : "s") + " ticked on Commit Orders, not submitted."));
+      }
+      const rest = here.filter((o) => !tried[o] || (!whole && !notes[o]));
+      for (let k = 0; k < rest.length; k++) {
+        const o = rest[k];
+        say("Committing stock: " + o + " (" + (k + 1) + " of " + rest.length + ")...");
+        const r = await commitOrder(o, ids[o], dry, place);
+        // Partly done already: the check below says what's left, not an empty Commit Orders list.
+        if ((!r.ok && !tried[o]) || r.dry) notes[o] = r.note;
+      }
     }
     if (dry) return notes;
     const want = {};
@@ -973,13 +989,13 @@
     const out = {};
     // Small batches: results are one row per wave line, capped at 1000.
     for (let i = 0; i < ids.length; i += 20) {
-      const res =
+      const res = searchAll(ids.slice(i, i + 20), (some) =>
         window.nlapiSearchRecord(
           "transaction",
           null,
-          [["type", "anyof", "Wave"], "AND", ["appliedtotransaction", "anyof", ids.slice(i, i + 20)]],
+          [["type", "anyof", "Wave"], "AND", ["appliedtotransaction", "anyof", some]],
           [new window.nlobjSearchColumn("tranid"), new window.nlobjSearchColumn("appliedtotransaction")]
-        ) || [];
+        ));
       res.forEach((r) => {
         const order = byId[r.getValue("appliedtotransaction")];
         const wave = r.getValue("tranid");
@@ -1622,9 +1638,11 @@
         }
         const tn = found.tn;
         const missing = parsed.good.filter((o) => !tn[o]);
-        const waved = parsed.good.filter((o) => tn[o] && already[o]);
+        let waved = parsed.good.filter((o) => tn[o] && already[o]);
         const toWave = parsed.good.filter((o) => tn[o] && !already[o]);
         const warnings = [];
+        const wavedList = (list) => list.map((o) => "  " + o + ": wave " + already[o].join(", ")).join("\n");
+        if (waved.length) warnings.push("Already have a wave (unticked):\n" + wavedList(waved));
         if (parsed.dupes.length) {
           warnings.push(
             "Duplicates (each gets one wave):\n" +
@@ -1634,10 +1652,11 @@
         if (missing.length) warnings.push("Not found in NetSuite (will be skipped):\n  " + missing.join("\n  "));
         if (parsed.bad.length) warnings.push("Not a TO or SO number (ignored):\n  " + parsed.bad.join("\n  "));
         if (conv.missing.length) warnings.push("Store PO with no TO in NetSuite (skipped):\n  " + conv.missing.join("\n  "));
-        // Stock split between two warehouses (e.g. KBH and Online): a wave covers one warehouse.
+        // Stock split between two warehouses (e.g. KBH and Online): a wave covers one warehouse, so
+        // these get no wave, only their picking ticket (8/12/2026). Ticking Wave still works.
         const loc = found.loc || {};
         const mixed = toWave.filter((o) => loc[o] && loc[o].mixed);
-        if (mixed.length) warnings.push("Items at two warehouses. A wave only covers one, so these items are left out:\n" + mixed.map((o) => "  " + o + ", waved at " + shortPlace(loc[o].name) + ". Left out: " + loc[o].other.join(", ")).join("\n"));
+        if (mixed.length) warnings.push("Items at two warehouses, so no wave. Only the picking ticket is ticked:\n" + mixed.map((o) => "  " + o + ": " + shortPlace(loc[o].name) + ", and " + loc[o].other.join(", ")).join("\n"));
         const elsewhere = toWave.filter((o) => loc[o] && loc[o].id !== KBH_WAREHOUSE);
         // 2/12/2026 (work like Ship Orders): the check list is a table with a Wave tick
         // box per order (orders that already have a wave start unticked; tick to wave again,
@@ -1645,8 +1664,9 @@
         // show on their row. Unticked = left out. Ticks, codes and dates carry into the run.
         if (warnings.length) alert("Check your list before you carry on.\n\n" + warnings.join("\n\n"));
         const found_ = parsed.good.filter((o) => tn[o]);
-        const waveTick = new Set(toWave);
+        const waveTick = new Set(toWave.filter((o) => !mixed.includes(o)));
         const printTick = {};
+        mixed.forEach((o) => (printTick[o] = true));
         // Commit tick (4/12/2026): orders with stock not committed start ticked while they're
         // being waved; unticked = waved as they are (stock that isn't committed isn't waved).
         const commitTick = {};
@@ -1658,10 +1678,12 @@
         const noteOf = (o) => {
           if (!tn[o]) return "Not found in NetSuite. Typo?";
           const bits = [];
-          if (already[o]) bits.push("Already has wave " + already[o].join(", ") + (waveTick.has(o) ? ". Waving again." : ". Tick Wave to wave it again."));
-          else if (!waveTick.has(o)) bits.push("Left out.");
-          if (needs[o]) bits.push(needs[o].lines + " stock line" + (needs[o].lines === 1 ? "" : "s") + " not committed" + (commitOn(o) ? ": committed first." : ": tick Commit to commit first."));
-          if (mixedSet.has(o)) bits.push("Waved at " + shortPlace(loc[o].name) + ". Left out: " + loc[o].other.join(", ") + ".");
+          if (already[o]) bits.push("Already has wave " + already[o].join(", ") + (waveTick.has(o) ? ". Waving again." : printOn(o) ? ". Printing its ticket." : ". Unticked."));
+          else if (!waveTick.has(o) && !mixedSet.has(o)) bits.push("Left out.");
+          if (needs[o]) bits.push(needs[o].lines + " stock line" + (needs[o].lines === 1 ? "" : "s") + " not committed" + (!waveTick.has(o) ? "." : commitOn(o) ? ": committed first." : ": tick Commit to commit first."));
+          if (mixedSet.has(o) && !waveTick.has(o)) {
+            if (!already[o]) bits.push("Two warehouses, so no wave" + (printOn(o) ? ": ticket only." : "."), "Not at " + shortPlace(loc[o].name) + ": " + loc[o].other.join(", ") + ".");
+          } else if (mixedSet.has(o)) bits.push("Waved at " + shortPlace(loc[o].name) + ". Left out: " + loc[o].other.join(", ") + ".");
           else if (loc[o] && loc[o].id !== KBH_WAREHOUSE) bits.push("Waved at " + loc[o].name + ".");
           if (parsed.dupes.includes(o)) bits.push("Listed " + parsed.all.filter((x) => x === o).length + " times: one wave, copied to every row.");
           return bits.join(" ");
@@ -1670,16 +1692,21 @@
         const draw = () => {
           const waving = found_.filter((o) => waveTick.has(o));
           const printing = found_.filter(printOn);
+          // The boxes in the headings leave already waved orders alone (8/12/2026): those are only
+          // ticked one by one.
+          const fresh = found_.filter((o) => !already[o]);
+          const canWave = fresh.filter((o) => !mixedSet.has(o)); // nor two-warehouse ones, for Wave
           const hasSO = found_.some((o) => o.startsWith("SO"));
           const needList = found_.filter((o) => needs[o]);
           const committing = needList.filter(commitOn);
           box.innerHTML =
+            (waved.length ? '<p class="nsh-wave-had">' + waved.length + (waved.length === 1 ? " order already has a wave, so it's" : " orders already have a wave, so they're") + " unticked. Tick Print to print the ticket, or Wave to make another wave.</p>" : "") +
             (parsed.good.length
-              ? '<table class="nsh-wave-table"><tr>' + thAll("nsh-wc-wave-all", "Wave", waving.length, found_.length) + "<th>Order</th><th>Customer</th><th>Has wave</th>" + (needList.length ? thAll("nsh-wc-commit-all", "Commit", committing.length, needList.length) : "") + (hasSO ? "<th>Code</th>" : "") + thAll("nsh-wc-print-all", "Print", printing.length, found_.length) + "<th></th></tr>" +
+              ? '<table class="nsh-wave-table"><tr>' + thAll("nsh-wc-wave-all", "Wave", canWave.filter((o) => waveTick.has(o)).length, canWave.length) + "<th>Order</th><th>Customer</th><th>Has wave</th>" + (needList.length ? thAll("nsh-wc-commit-all", "Commit", committing.length, needList.length) : "") + (hasSO ? "<th>Code</th>" : "") + thAll("nsh-wc-print-all", "Print", fresh.filter(printOn).length, fresh.length) + "<th></th></tr>" +
                 parsed.good
                   .map((o) => {
                     const ok = !!tn[o];
-                    const cls = !ok ? "nsh-wave-bad" : !waveTick.has(o) ? "nsh-wave-wait" : already[o] || mixedSet.has(o) ? "nsh-wave-dupe" : "";
+                    const cls = !ok ? "nsh-wave-bad" : already[o] ? "nsh-wave-again" : mixedSet.has(o) ? "nsh-wave-dupe" : !waveTick.has(o) ? "nsh-wave-wait" : "";
                     const box_ = (c, on) => (ok ? '<input type="checkbox" class="' + c + '" data-order="' + esc(o) + '"' + (on ? " checked" : "") + ">" : "");
                     return (
                       '<tr class="' + cls + '"><td>' + box_("nsh-wc-wave", waveTick.has(o)) + "</td>" +
@@ -1701,8 +1728,8 @@
               ? delBoxes(printing, dels, found.store) +
                 '<label class="nsh-print-stamp"><input type="checkbox" id="nsh-wave-autoprint"' + (localStorage.getItem("nshWavesAutoPrint") === "1" ? " checked" : "") + "> Send the ticked picking tickets to AutoPrint when the waves are done</label>" +
                 '<label class="nsh-print-stamp" id="nsh-wave-dry-row"' + (dryShown() ? "" : ' style="display:none"') + '><input type="checkbox" id="nsh-wave-dry"> Dry run (tick each order in, no commit or save)</label>' +
-                '<div class="nsh-wave-actions"><button type="button" class="nsh-primary" id="nsh-wave-go"' + (waving.length ? "" : " disabled") + ">" + (committing.filter((o) => waveTick.has(o)).length ? "Commit and " : "") + "Create " +
-                waving.length + " Wave" + (waving.length === 1 ? "" : "s") + "</button></div>" +
+                '<div class="nsh-wave-actions"><button type="button" class="nsh-primary" id="nsh-wave-go"' + (waving.length || printing.length ? "" : " disabled") + ">" + (!waving.length && printing.length ? "Get " + printing.length + " Ticket" + (printing.length === 1 ? "" : "s") : (committing.filter((o) => waveTick.has(o)).length ? "Commit and " : "") + "Create " +
+                waving.length + " Wave" + (waving.length === 1 ? "" : "s")) + "</button></div>" +
                 '<p id="nsh-wave-commit-status" class="nsh-wave-hint"></p>' 
               : '<p class="nsh-wave-warn">None of these can be waved.</p>');
           const readDels = wireDelBoxes(box, (d) => (dels = d));
@@ -1712,12 +1739,12 @@
           });
           wireAll(box, "nsh-wc-wave-all", (on) => {
             dels = readDels();
-            found_.forEach((o) => (on ? waveTick.add(o) : waveTick.delete(o)));
+            canWave.forEach((o) => (on ? waveTick.add(o) : waveTick.delete(o)));
             draw();
           });
           wireAll(box, "nsh-wc-print-all", (on) => {
             dels = readDels();
-            found_.forEach((o) => (printTick[o] = on));
+            fresh.forEach((o) => (printTick[o] = on));
             draw();
           });
           box.querySelectorAll(".nsh-wc-wave").forEach((cb) =>
@@ -1762,6 +1789,25 @@
                 return renderPanel();
               }
               go.disabled = true;
+              // Waved since Check List (8/12/2026, the list was left open or someone else did it):
+              // untick those too and stop here, before anything is committed or created.
+              let now = {};
+              try {
+                now = findWaves(found.ids);
+              } catch (err) {} // every order is checked again right before its wave is saved
+              const late = found_.filter((o) => (now[o] || []).some((w) => !(already[o] || []).includes(w)));
+              if (late.length) {
+                dels = readDels();
+                late.forEach((o) => {
+                  already[o] = now[o];
+                  waveTick.delete(o);
+                  delete printTick[o];
+                });
+                waved = found_.filter((o) => already[o]);
+                draw();
+                alert("Waved since you checked the list, so they're unticked now:\n\n" + wavedList(late) + "\n\nNothing has been created. Check the list and carry on from there.");
+                return;
+              }
               const dryBox = box.querySelector("#nsh-wave-dry");
               runDry = !!(dryShown() && dryBox && dryBox.checked);
               // Commit first (4/12/2026), then wave as usual.
@@ -1772,7 +1818,7 @@
                 window.onbeforeunload = () => "Stock is being committed.";
                 let notes = {};
                 try {
-                  notes = await commitOrders(toCommit, found.ids, say);
+                  notes = await commitOrders(toCommit, found.ids, say, found.loc);
                 } finally {
                   window.onbeforeunload = null;
                 }
@@ -1788,7 +1834,9 @@
               found_.forEach((o) => (print[o] = printOn(o)));
               const started = await startJob(() => {
                 const autoPrint = !!(box.querySelector("#nsh-wave-autoprint") || {}).checked;
-                return Object.assign(buildJob(parsed, tn, found.ids, skip, already, leftOut), {
+                const made = buildJob(parsed, tn, found.ids, skip, already, leftOut);
+                made.items.forEach((it) => leftOut.has(it.order) && mixedSet.has(it.order) && (it.note = "Two warehouses, so no wave."));
+                return Object.assign(made, {
                   loc: found.loc || {}, autoPrint, printState: "", del: readDels(), store: found.store || {}, state: found.state || {}, names: found.names || {}, guess: found.guess || {},
                   print, codes: Object.assign({}, codePick), dry: runDry,
                 });
@@ -1798,8 +1846,9 @@
                 return renderPanel();
               }
               // The frames join the run that was just saved; this page only shows progress.
-              openHelpers(1 + helpersFor(waving.length));
-              renderPanel();
+              // Only tickets ticked: nothing to wave, straight to the results and their Print buttons.
+              if (waving.length) openHelpers(1 + helpersFor(waving.length));
+              renderPanel(!waving.length);
             };
           }
         };
@@ -1881,6 +1930,8 @@
     const it = job.items.find((x) => x.order === o);
     return it.state === "done";
   }
+  // Already had a wave and wasn't waved again: its ticket is only ticked on its own (8/12/2026).
+  const hadWave = (job, o) => /Already has wave/.test((job.items.find((x) => x.order === o) || {}).note || "");
   function ticketList(job) {
     const seen = new Set();
     return job.all.filter((o) => !seen.has(o) && seen.add(o) && printTicked(job, o));
@@ -1910,7 +1961,7 @@
     const printCell = (o, nth) =>
       !hasPrint ? "" : "<td>" + (canPrint(job, o) && nth === 1 ? '<input type="checkbox" class="nsh-wave-print" data-order="' + esc(o) + '"' + (printTicked(job, o) ? " checked" : "") + ' title="Print this ticket">' : "") + "</td>";
     return (
-      '<table class="nsh-wave-table"><tr>' + (hasPrint ? thAll("nsh-wave-print-all", "Print", ticketList(job).length, [...new Set(lines.filter((o) => canPrint(job, o)))].length) : "") + "<th>Order</th><th>Customer</th><th>Wave</th>" + (hasCode ? "<th>Code</th>" : "") + "<th></th></tr>" +
+      '<table class="nsh-wave-table"><tr>' + (hasPrint ? thAll("nsh-wave-print-all", "Print", ticketList(job).filter((o) => !hadWave(job, o)).length, [...new Set(lines.filter((o) => canPrint(job, o) && !hadWave(job, o)))].length) : "") + "<th>Order</th><th>Customer</th><th>Wave</th>" + (hasCode ? "<th>Code</th>" : "") + "<th></th></tr>" +
       lines
         .map((o) => {
           const it = itemByOrder[o] || { state: "skipped", note: "" };
@@ -2212,7 +2263,7 @@
       updateJob((j) => {
         if (!j) return;
         j.print = Object.assign({}, j.print);
-        j.all.forEach((o) => canPrint(j, o) && (j.print[o] = on));
+        j.all.forEach((o) => canPrint(j, o) && !hadWave(j, o) && (j.print[o] = on));
       }).then(() => {
         const j = readJob();
         if (j) renderResults(panel, j);
@@ -2375,7 +2426,7 @@
   // Test hook (only when a test sets it up before this script runs).
   if (window.__nshWavesTest) {
     Object.assign(window.__nshWavesTest, {
-      parseOrders, buildJob, startJob, updateJob, claimNext, canSave, earlierPending, cleanupStale, finalIssues, isFinished, helpersFor, resultsTable, waveLeft, lastJobOffer, sentWhen, codeSelect, codeHtml, pickedCode, stateCode, canPrint, printTicked, ticketList, copyWaves,
+      findWaves, parseOrders, buildJob, startJob, updateJob, claimNext, canSave, earlierPending, cleanupStale, finalIssues, isFinished, helpersFor, resultsTable, waveLeft, lastJobOffer, sentWhen, codeSelect, codeHtml, pickedCode, stateCode, canPrint, printTicked, ticketList, copyWaves,
       STALE_MS, CLAIM_STALE_MS, READY_STALE_MS, SAVE_STALE_MS,
     });
     return;

@@ -441,6 +441,14 @@
     });
     return w.nlapiSearchRecord(type, null, filters, made) || [];
   }
+  // NetSuite gives at most 1000 rows per search and says nothing about the rest (8/12/2026: with 20
+  // big orders, two that had a wave looked like they didn't). A full answer = ask again in halves.
+  function searchAll(list, run) {
+    const res = run(list) || [];
+    if (res.length < 1000 || list.length < 2) return res;
+    const half = list.length >> 1;
+    return searchAll(list.slice(0, half), run).concat(searchAll(list.slice(half), run));
+  }
   const lookupField = (type, id, fields, text) => ns().nlapiLookupField(type, id, fields, text);
   function anyTranid(list) {
     const any = [];
@@ -488,7 +496,7 @@
       // Items the fulfilment doesn't cover (back ordered or taken out of the wave).
       // Shown as a note; billing only covers what's fulfilled.
       const soIds = chunk.filter((id) => !info[byId[id]].isTO);
-      if (soIds.length) search("salesorder", [["internalid", "anyof", soIds], "AND", ["mainline", "is", "F"], "AND", ["item.type", "anyof", ["InvtPart", "Assembly", "Kit"]]], [col("item"), col("quantity"), col("quantitypicked"), col("quantityshiprecv")]).forEach((r) => {
+      if (soIds.length) searchAll(soIds, (some) => search("salesorder", [["internalid", "anyof", some], "AND", ["mainline", "is", "F"], "AND", ["item.type", "anyof", ["InvtPart", "Assembly", "Kit"]]], [col("item"), col("quantity"), col("quantitypicked"), col("quantityshiprecv")])).forEach((r) => {
         const o = byId[r.getId()];
         if (!o) return;
         const want = Math.abs(Number(r.getValue("quantity")) || 0);
@@ -497,7 +505,7 @@
       });
       // The order's newest wave and its status. Wave Complete + an item
       // fulfilment = ready to ship and bill (23/11/2026).
-      search("transaction", [["type", "anyof", "Wave"], "AND", ["appliedtotransaction", "anyof", chunk]], [col("tranid"), col("statusref"), col("appliedtotransaction")]).forEach((r) => {
+      searchAll(chunk, (some) => search("transaction", [["type", "anyof", "Wave"], "AND", ["appliedtotransaction", "anyof", some]], [col("tranid"), col("statusref"), col("appliedtotransaction")])).forEach((r) => {
         const o = byId[r.getValue("appliedtotransaction")];
         const w = r.getValue("tranid");
         if (o && /^\d+$/.test(w) && Number(w) > Number(info[o].wave || 0)) {

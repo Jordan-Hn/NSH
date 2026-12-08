@@ -175,6 +175,14 @@
 .nsh-wave-table tr.nsh-wave-dupe td {
   background: #fff8db;
 }
+/* Already has a wave (8/12/2026). */
+.nsh-wave-table tr.nsh-wave-again td {
+  background: #fde8cf;
+}
+.nsh-wave-had {
+  color: #8a3f00;
+  font-weight: 600;
+}
 .nsh-wave-table tr.nsh-wave-wait td {
   color: #888;
 }
@@ -293,6 +301,9 @@ tr.nsh-group-row .nsh-group-count { font-weight: 400; color: #c9d1dc; margin-lef
 .nsh-stock-cell .nsh-stock-uncommitted::before { content: "\25cf\00a0"; }
 .nsh-stock-cell .nsh-stock-ready::before { content: "\2713\00a0"; }
 .nsh-stock-cell .nsh-stock-check::before { content: "!\00a0"; }
+/* How much of a short order is missing (8/12/2026, Settings): on screen only. */
+.nsh-stock-pct::after { content: "\00a0" attr(data-pct); }
+@media print { .nsh-stock-pct { display: none; } }
 .nsh-stock-head, .nsh-stock-head .listheader, .nsh-checks-head, .nsh-checks-head .listheader, .nsh-progress-head, .nsh-progress-head .listheader { text-align: left !important; justify-content: flex-start !important; }
 /* Five Home tiles: the first (Pending Orders) spans the full width so the grid stays even. */
 .nsh-home-grid .nsh-home-tile:first-child:nth-last-child(odd) { grid-column: 1 / -1; }

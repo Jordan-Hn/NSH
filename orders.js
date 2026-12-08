@@ -54,6 +54,14 @@
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
   const col = (n, j) => new window.nlobjSearchColumn(n, j || null);
   const search = (type, filters, cols) => window.nlapiSearchRecord(type, null, filters, cols) || [];
+  // NetSuite gives at most 1000 rows per search and says nothing about the rest (8/12/2026: with 20
+  // big orders, two that had a wave looked like they didn't). A full answer = ask again in halves.
+  function searchAll(list, run) {
+    const res = run(list) || [];
+    if (res.length < 1000 || list.length < 2) return res;
+    const half = list.length >> 1;
+    return searchAll(list.slice(0, half), run).concat(searchAll(list.slice(half), run));
+  }
 
   const CWS_COLS = ["PICKING DATE", "SO", "CUSTOMER", "STATE", "COURIER", "CONNOTE #", "PLT/CTN ", "SHIP DATE", "DISPATCH", "PICK QTY (#)", "WAVE", "REF:", "COMMENTS"];
   const CWS_WIDTHS = [30.29, 10.29, 77.71, 12.86, 11, 26, 11.86, 13.29, 10.57, 13.86, 9, 35.57, 41.43];
@@ -165,7 +173,7 @@
           shippedOn: (String(r.getValue("custbodyrsc_freight_shipment_created") || "").match(/^\d{1,2}\/\d{1,2}\/\d{4}/) || [""])[0],
         });
       });
-      search("transaction", [["type", "anyof", "Wave"], "AND", ["appliedtotransaction", "anyof", chunk]], [col("tranid"), col("appliedtotransaction")]).forEach((r) => {
+      searchAll(chunk, (some) => search("transaction", [["type", "anyof", "Wave"], "AND", ["appliedtotransaction", "anyof", some]], [col("tranid"), col("appliedtotransaction")])).forEach((r) => {
         const o = byId[r.getValue("appliedtotransaction")];
         const w = r.getValue("tranid");
         if (o && /^\d+$/.test(w) && Number(w) > Number(info[o].wave || 0)) info[o].wave = w;
@@ -174,9 +182,9 @@
         const o = byId[r.getValue("createdfrom")];
         if (o) info[o].invoices.push(r.getValue("tranid"));
       });
-      search("transaction", [["internalid", "anyof", chunk], "AND", ["mainline", "is", "F"], "AND", ["item.type", "anyof", ["InvtPart", "Assembly", "Kit"]]], [
+      searchAll(chunk, (some) => search("transaction", [["internalid", "anyof", some], "AND", ["mainline", "is", "F"], "AND", ["item.type", "anyof", ["InvtPart", "Assembly", "Kit"]]], [
         col("quantitypicked"), col("quantityshiprecv"), col("quantity"), col("quantityuom"),
-      ]).forEach((r) => {
+      ])).forEach((r) => {
         const o = byId[r.getId()];
         // Transfer orders list each line twice (from and to); only count the positive one.
         const n = Math.max(Number(r.getValue("quantitypicked")) || 0, Number(r.getValue("quantityshiprecv")) || 0);

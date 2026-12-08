@@ -240,18 +240,27 @@
     Object.keys(info).forEach((o) => (byId[info[o].id] = o));
     const ids = Object.keys(byId);
     for (let i = 0; i < ids.length; i += 20) {
-      (window.nlapiSearchRecord(
+      searchAll(ids.slice(i, i + 20), (some) => window.nlapiSearchRecord(
         "transaction",
         null,
-        [["type", "anyof", "Wave"], "AND", ["appliedtotransaction", "anyof", ids.slice(i, i + 20)]],
+        [["type", "anyof", "Wave"], "AND", ["appliedtotransaction", "anyof", some]],
         [new window.nlobjSearchColumn("tranid"), new window.nlobjSearchColumn("appliedtotransaction")]
-      ) || []).forEach((r) => {
+      )).forEach((r) => {
         const o = byId[r.getValue("appliedtotransaction")];
         const w = r.getValue("tranid");
         if (o && /^\d+$/.test(w) && Number(w) > Number(info[o].wave || 0)) info[o].wave = w;
       });
     }
     return info;
+  }
+
+  // NetSuite gives at most 1000 rows per search and says nothing about the rest (8/12/2026: with 20
+  // big orders, two that had a wave looked like they didn't). A full answer = ask again in halves.
+  function searchAll(list, run) {
+    const res = run(list) || [];
+    if (res.length < 1000 || list.length < 2) return res;
+    const half = list.length >> 1;
+    return searchAll(list.slice(0, half), run).concat(searchAll(list.slice(half), run));
   }
 
   // What goes on each ticket, from the SOPs (delivery date stays handwritten):
