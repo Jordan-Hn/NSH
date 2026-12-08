@@ -297,12 +297,12 @@
   // the units still to ship. Part stock counts as there. Sleeves and kits are left out: sleeves are
   // made while picking, and a kit has no stock of its own. Never 0, and 100 only when it's all missing.
   const SHORT_PCT = setting("shortPercent", false) === true;
-  function missingPct(mine, avail) {
+  function missingPct(mine, avail, rates) {
     const left = {};
     let total = 0;
     let missing = 0;
     mine.forEach((l) => {
-      if (l.sleeve || l.kit) return;
+      if (l.sleeve || l.kit || (l.need && !rates[l.item])) return;
       total += l.open;
       if (!l.need) return;
       const key = l.item + "|" + l.loc;
@@ -314,6 +314,34 @@
     if (!total || !missing) return 0;
     return missing >= total ? 100 : Math.min(99, Math.max(1, Math.round((missing / total) * 100)));
   }
+  // NetSuite gives order quantities in single units, but available stock in the item's stock unit
+  // (9/12/2026: 2 cartons of 6 read as "need 12, have 10" with 10 cartons there). Everything is
+  // compared in single units and shown in the order line's own unit, as on the order.
+  const unitKey = (t) => String(t || "").trim().toLowerCase();
+  const tidy = (n) => Math.round(n * 100) / 100;
+  // { item: single units in one stock unit }. The order line says it when it's in the same unit,
+  // otherwise it's looked up. An item left out = not known.
+  function stockRates(lines) {
+    const rates = {};
+    lines.forEach((l) => {
+      if (!l.unit && !l.stockUnit) rates[l.item] = 1; // no units on the item
+      else if (l.unit === l.stockUnit) rates[l.item] = l.rate;
+    });
+    const rest = lines.filter((l) => l.need > 0 && !l.kit && !rates[l.item]);
+    if (!rest.length) return rates;
+    try {
+      const size = {};
+      searchAll([...new Set(rest.map((l) => l.unitType).filter(Boolean))], (some) => some.length ? window.nlapiSearchRecord("unitstype", null, [["internalid", "anyof", some]], [col("unitname"), col("conversionrate")]) : [])
+        .forEach((r) => (size[r.getId() + "|" + unitKey(r.getValue("unitname"))] = Number(r.getValue("conversionrate")) || 0));
+      rest.forEach((l) => {
+        const n = size[l.unitType + "|" + l.stockUnit];
+        if (n) rates[l.item] = n;
+      });
+    } catch (err) {
+      console.warn("[NetSuite Helper] stock units", err);
+    }
+    return rates;
+  }
   function stockFor(rows, after) {
     if (!after) taken = {};
     const orders = [...new Set(rows.map((r) => r.so).filter((o) => /^SO\d+$/.test(o)))];
@@ -324,9 +352,11 @@
         "salesorder",
         null,
         [anyOf(some), "AND", ["mainline", "is", "F"], "AND", ["item.type", "anyof", ["InvtPart", "Assembly", "Kit"]], "AND", ["closed", "is", "F"]],
-        [col("tranid"), col("item"), col("location"), col("quantity"), col("quantitycommitted"), col("quantityshiprecv"), col("type", "item"), col("displayname", "item")]
+        [col("tranid"), col("item"), col("location"), col("quantity"), col("quantitycommitted"), col("quantityshiprecv"), col("type", "item"), col("displayname", "item"), col("quantityuom"), col("unit"), col("stockunit", "item"), col("unitstype", "item")]
       )).forEach((r) => {
         const q = Math.abs(Number(r.getValue("quantity")) || 0);
+        const inUnits = Math.abs(Number(r.getValue("quantityuom")) || 0);
+        const unit = unitKey(r.getValue("unit"));
         const need = q - (Number(r.getValue("quantitycommitted")) || 0) - (Number(r.getValue("quantityshiprecv")) || 0);
         lines.push({
           so: String(r.getValue("tranid")).toUpperCase(),
@@ -339,12 +369,17 @@
           sleeve: isSleeve(r.getValue("type", "item"), r.getText("item")),
           need: Math.max(0, need),
           open: Math.max(0, q - (Number(r.getValue("quantityshiprecv")) || 0)),
+          unit,
+          rate: (inUnits && q / inUnits) || 1, // single units in one of the order line's units
+          stockUnit: unit ? unitKey(r.getText("stockunit", "item")) : "",
+          unitType: r.getValue("unitstype", "item") || "",
         });
       });
     }
 
     // What's available, per item and warehouse.
     const avail = {};
+    const rates = stockRates(lines);
     const items = [...new Set(lines.filter((l) => l.need > 0 && !l.kit).map((l) => l.item))];
     const locs = [...new Set(lines.filter((l) => l.need > 0 && l.loc).map((l) => l.loc))];
     for (let i = 0; i < items.length && locs.length; i += 300) {
@@ -355,7 +390,7 @@
         [col("inventorylocation"), col("locationquantityavailable")]
       )).forEach((r) => {
         const key = r.getId() + "|" + r.getValue("inventorylocation");
-        avail[key] = Math.max(0, (Number(r.getValue("locationquantityavailable")) || 0) - (taken[key] || 0));
+        avail[key] = Math.max(0, tidy((Number(r.getValue("locationquantityavailable")) || 0) * (rates[r.getId()] || 0)) - (taken[key] || 0));
       });
     }
 
@@ -366,13 +401,14 @@
       if (out[r.so]) return;
       const mine = lines.filter((l) => l.so === r.so);
       const res = { state: "ready", lines: [] };
-      const pct = SHORT_PCT ? missingPct(mine, avail) : 0; // before this order takes its share
+      const pct = SHORT_PCT ? missingPct(mine, avail, rates) : 0; // before this order takes its share
       const notCommitted = [];
       mine.forEach((l) => {
         if (l.need <= 0) return;
         if (l.sleeve && (!l.loc || (avail[l.item + "|" + l.loc] || 0) < l.need)) return;
-        if (l.kit || !l.loc) {
-          res.lines.push({ name: l.name, code: l.code, rest: l.need + " to check (" + (l.kit ? "kit" : "no warehouse") + ")" });
+        const shown = (n) => tidy(n / l.rate);
+        if (l.kit || !l.loc || !rates[l.item]) {
+          res.lines.push({ name: l.name, code: l.code, rest: shown(l.need) + " to check (" + (l.kit ? "kit" : !l.loc ? "no warehouse" : "carton size") + ")" });
           if (res.state === "ready") res.state = "check";
           return;
         }
@@ -381,10 +417,10 @@
         if (left >= l.need) {
           avail[key] = left - l.need;
           taken[key] = (taken[key] || 0) + l.need;
-          notCommitted.push({ name: l.name, code: l.code, rest: l.need + " not committed · " + left + " available" });
+          notCommitted.push({ name: l.name, code: l.code, rest: shown(l.need) + " not committed · " + shown(left) + " available" });
         } else {
           res.state = "short";
-          res.lines.push({ name: l.name, code: l.code, rest: "need " + l.need + " · have " + left });
+          res.lines.push({ name: l.name, code: l.code, rest: "need " + shown(l.need) + " · have " + shown(left) });
         }
       });
       if (res.state === "ready" && notCommitted.length) {
