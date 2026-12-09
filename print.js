@@ -212,6 +212,7 @@
         new window.nlobjSearchColumn("entity"),
         new window.nlobjSearchColumn("shipcity"),
         new window.nlobjSearchColumn("shipzip"),
+        new window.nlobjSearchColumn("shipaddress"),
         new window.nlobjSearchColumn("shipmethod"),
       ];
       (window.nlapiSearchRecord("transaction", null, base, cols) || []).forEach((r) => {
@@ -225,7 +226,7 @@
           store: r.getText("transferlocation") || "",
           customer: r.getText("entity") || "",
           state: r.getValue("shipstate") || "",
-          codeFor: { order: o, entity: r.getValue("entity") || "", state: stateCode(r.getValue("shipstate")), city: r.getValue("shipcity") || "", zip: r.getValue("shipzip") || "", via: r.getValue("shipmethod") || "", viaName: r.getText("shipmethod") || "" },
+          codeFor: { order: o, entity: r.getValue("entity") || "", state: stateCode(r.getValue("shipstate")), city: r.getValue("shipcity") || "", zip: r.getValue("shipzip") || "", address: r.getValue("shipaddress") || "", via: r.getValue("shipmethod") || "", viaName: r.getText("shipmethod") || "" },
           wave: "",
         };
       });

@@ -463,11 +463,11 @@
     const info = {};
     for (let i = 0; i < orders.length; i += 40) {
       const chunk = orders.slice(i, i + 40);
-      search("salesorder", [anyTranid(chunk), "AND", ["mainline", "is", "T"]], [col("tranid"), col("entity"), col("statusref"), col("shipmethod"), col("shipstate")]).forEach((r) => {
+      search("salesorder", [anyTranid(chunk), "AND", ["mainline", "is", "T"]], [col("tranid"), col("entity"), col("statusref"), col("shipmethod"), col("shipstate"), col("shipaddress"), col("shipcity"), col("shipzip")]).forEach((r) => {
         const o = String(r.getValue("tranid")).toUpperCase();
         if (!chunk.includes(o)) return;
         // state: the ship-to state, for rows pasted without one (2/12/2026).
-        info[o] = { id: r.getId(), customer: r.getText("entity"), state: stateCodeOf(r.getValue("shipstate")), status: r.getText("statusref"), statusRef: r.getValue("statusref"), shipVia: r.getText("shipmethod"), ifs: [], invoices: [], short: [], wave: "", waveStatus: "" };
+        info[o] = { id: r.getId(), customer: r.getText("entity"), state: stateCodeOf(r.getValue("shipstate")), shipTo: { address: r.getValue("shipaddress") || "", city: r.getValue("shipcity") || "", zip: r.getValue("shipzip") || "" }, status: r.getText("statusref"), statusRef: r.getValue("statusref"), shipVia: r.getText("shipmethod"), ifs: [], invoices: [], short: [], wave: "", waveStatus: "" };
       });
     }
     // Transfer orders: the "customer" is the store (the TO's To Location).
@@ -2390,10 +2390,12 @@
   const canFill = (p) => !p.row.isTO && !p.row.dupe && p.rec && !p.done && (p.why === "No PLT/CTN (not picked yet)" || p.why === "Courier not recognised");
   // The first code of each Couriers row (CHILL, STE, STP, FW, PICKUP, ...).
   const courierCodes = () => [...new Set((setting("couriers", null) || oldCourierSettings() || DEFAULT_COURIERS).map((c) => String((c && c.codes) || "").split(",")[0].trim().toUpperCase()).filter((k) => COURIERS[k]))];
-  // Best guess for the courier: the row's, else the order's Ship Via.
+  // Best guess for the courier: the row's, else a pickup when it's delivered to our own warehouse
+  // (9/12/2026), else the order's Ship Via.
   function guessCourier(p) {
     if (p.row.courier && COURIERS[p.row.courier]) return p.row.courier;
-    const fam = family(p.rec.shipVia);
+    const here = window.nshTicketCode && window.nshTicketCode.atWarehouse(p.rec.shipTo);
+    const fam = here ? "PICKUP" : family(p.rec.shipVia);
     const want = fam === "ST" ? "STE" : fam;
     return courierCodes().find((k) => k === want || (COURIERS[k] && courierOfMethod(COURIERS[k].method.name) === want)) || "";
   }

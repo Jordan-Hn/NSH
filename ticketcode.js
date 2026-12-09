@@ -3,6 +3,7 @@
 // (8/12/2026), so they never disagree. Lends window.nshTicketCode only.
 //
 // For an SO with no courier pasted, in this order:
+//   0. delivered to our own warehouse = a pickup, whatever else the order says (9/12/2026).
 //   1. the order's Ship Via, when it names a courier. Most orders only have a price there
 //      ("$32 Freight", "No charge"), which says nothing about the courier.
 //   2. what the customer's past shipments mostly went on.
@@ -144,12 +145,47 @@
     return out;
   }
 
-  // list = [{ order, entity, state (VIC...), city, zip, via (id), viaName }]
+  // ---------- our own warehouse (9/12/2026) ----------
+  // Its address is read from NetSuite's location records (KBH Warehouse and Online), once per page.
+  // An order matches on the street, a number in the warehouse's range (e.g. 20, 26, 20-26, 20/26)
+  // and the postcode or the suburb, as either one can be typed wrong.
+  const OWN_PLACES = ["377", "212"];
+  const STREET = /(\d+)(?:\s*[-\/\u2013]\s*(\d+))?\s*,?\s+([a-z']+)\s+(?:road|rd|street|st|avenue|ave|drive|dr|lane|way|court|ct|place|pl|parade|pde|highway|hwy|crescent|cres)\b/i;
+  let places = null;
+  function ownPlaces() {
+    if (places) return places;
+    const found = [];
+    (window.nlapiSearchRecord("location", null, [["internalid", "anyof", OWN_PLACES]], [col("address1"), col("address2"), col("city"), col("zip")]) || []).forEach((r) => {
+      const m = STREET.exec((r.getValue("address1") || "") + "\n" + (r.getValue("address2") || ""));
+      if (m) found.push({ from: Number(m[1]), to: Number(m[2] || m[1]), street: new RegExp("(\\d+)\\s*,?\\s+" + m[3] + "\\b", "i"), city: suburbKey(r.getValue("city")), zip: String(r.getValue("zip") || "").trim() });
+    });
+    return (places = found);
+  }
+  // x = { address (the whole ship-to), city, zip }. Can't look it up = false, so nothing changes.
+  function atWarehouse(x) {
+    if (!x || !x.address) return false;
+    try {
+      return ownPlaces().some((p) => {
+        const m = p.street.exec(x.address);
+        if (!m || Number(m[1]) < p.from || Number(m[1]) > p.to) return false;
+        return (!!p.zip && String(x.zip || "").trim() === p.zip) || (!!p.city && suburbKey(x.city) === p.city);
+      });
+    } catch (e) {
+      places = [];
+      console.warn("[NetSuite Helper] ticket code: warehouse address skipped", e);
+      return false;
+    }
+  }
+
+  // list = [{ order, entity, state (VIC...), city, zip, address, via (id), viaName }]
   // -> { order: { code (CHILL, ST, FW, PU...), from, st } }
   // A look-up that fails is skipped, so it falls back to the next best thing.
-  function decide(list) {
+  function decide(all) {
     const out = {};
-    if (!list.length || typeof window.nlapiSearchRecord !== "function") return out;
+    if (!all.length || typeof window.nlapiSearchRecord !== "function") return out;
+    const list = all.filter((x) => !atWarehouse(x));
+    all.forEach((x) => !list.includes(x) && (out[x.order] = { code: "PU", from: "warehouse" }));
+    if (!list.length) return out;
     const attempt = (what, fn) => {
       try {
         return fn();
@@ -208,5 +244,5 @@
     return out;
   }
 
-  window.nshTicketCode = { codes, couriers, pickGuess, methodCodes, viaCode };
+  window.nshTicketCode = { codes, couriers, pickGuess, methodCodes, viaCode, atWarehouse };
 })();

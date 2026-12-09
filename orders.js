@@ -133,7 +133,7 @@
     for (let i = 0; i < orders.length; i += 40) {
       const chunk = orders.slice(i, i + 40);
       search("transaction", [anyOf(chunk), "AND", ["mainline", "is", "T"], "AND", ["type", "anyof", ["SalesOrd", "TrnfrOrd"]]], [
-        col("tranid"), col("type"), col("entity"), col("shipdate"), col("shipstate"), col("memo"), col("transferlocation"), col("statusref"), col("shipmethod"), col("shipcity"), col("shipzip"),
+        col("tranid"), col("type"), col("entity"), col("shipdate"), col("shipstate"), col("memo"), col("transferlocation"), col("statusref"), col("shipmethod"), col("shipcity"), col("shipzip"), col("shipaddress"),
       ]).forEach((r) => {
         const o = String(r.getValue("tranid")).toUpperCase();
         if (!chunk.includes(o)) return;
@@ -148,7 +148,7 @@
           order: o, id: r.getId(), isTO, toStore,
           customer: isTO && !toStore ? dest : r.getText("entity") || "", customerId: r.getValue("entity") || "", store: String(r.getText("transferlocation") || "").replace(/^Stores\s*:\s*/i, ""),
           shipDate: r.getValue("shipdate") || "", state: stateCode(r.getValue("shipstate")), po, memo: r.getValue("memo") || "",
-          via: r.getValue("shipmethod") || "", viaName: r.getText("shipmethod") || "", city: r.getValue("shipcity") || "", zip: r.getValue("shipzip") || "", status: r.getText("statusref") || "", ifs: [], wave: "", invoices: [], pickQty: 0,
+          via: r.getValue("shipmethod") || "", viaName: r.getText("shipmethod") || "", city: r.getValue("shipcity") || "", zip: r.getValue("shipzip") || "", address: r.getValue("shipaddress") || "", status: r.getText("statusref") || "", ifs: [], wave: "", invoices: [], pickQty: 0,
         };
       });
     }
@@ -784,7 +784,7 @@
     // (ticketcode.js, 8/12/2026; it used to be the customer's most common one). COURIER is the 5th column.
     if (opts && opts.guessCourier && window.nshTicketCode) {
       const ask = orders.filter((o) => info[o] && !info[o].isTO && !info[o].courier);
-      const picked = window.nshTicketCode.couriers(ask.map((o) => ({ order: o, entity: info[o].customerId, state: info[o].state, city: info[o].city, zip: info[o].zip, via: info[o].via, viaName: info[o].viaName })));
+      const picked = window.nshTicketCode.couriers(ask.map((o) => ({ order: o, entity: info[o].customerId, state: info[o].state, city: info[o].city, zip: info[o].zip, address: info[o].address, via: info[o].via, viaName: info[o].viaName })));
       cwsAll = cwsAll.map((r) => (r[4] ? r : r.slice(0, 4).concat(picked[r[1]] || "", r.slice(5))));
     }
     // From an order's page, PICK QTY is left empty too (not needed; the cell stays so WAVE lines up).

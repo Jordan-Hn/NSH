@@ -549,7 +549,7 @@
           "transaction",
           null,
           [any, "AND", ["mainline", "is", "T"], "AND", ["type", "anyof", ["TrnfrOrd", "SalesOrd"]]],
-          [new window.nlobjSearchColumn("tranid"), new window.nlobjSearchColumn("transactionnumber"), new window.nlobjSearchColumn("transferlocation"), new window.nlobjSearchColumn("shipstate"), new window.nlobjSearchColumn("entity"), new window.nlobjSearchColumn("shipzip"), new window.nlobjSearchColumn("shipcity"), new window.nlobjSearchColumn("shipmethod")]
+          [new window.nlobjSearchColumn("tranid"), new window.nlobjSearchColumn("transactionnumber"), new window.nlobjSearchColumn("transferlocation"), new window.nlobjSearchColumn("shipstate"), new window.nlobjSearchColumn("entity"), new window.nlobjSearchColumn("shipzip"), new window.nlobjSearchColumn("shipcity"), new window.nlobjSearchColumn("shipaddress"), new window.nlobjSearchColumn("shipmethod")]
         ) || [];
       res.forEach((r) => {
         const tranid = (r.getValue("tranid") || "").toUpperCase();
@@ -560,7 +560,7 @@
           if (tranid.startsWith("TO")) store[tranid] = r.getText("transferlocation") || "";
           else {
             state[tranid] = stateCode(r.getValue("shipstate"));
-            codeFor.push({ order: tranid, entity: r.getValue("entity") || "", state: state[tranid], city: r.getValue("shipcity") || "", zip: r.getValue("shipzip") || "", via: r.getValue("shipmethod") || "", viaName: r.getText("shipmethod") || "" });
+            codeFor.push({ order: tranid, entity: r.getValue("entity") || "", state: state[tranid], city: r.getValue("shipcity") || "", zip: r.getValue("shipzip") || "", address: r.getValue("shipaddress") || "", via: r.getValue("shipmethod") || "", viaName: r.getText("shipmethod") || "" });
           }
           names[tranid] = tranid.startsWith("TO") ? String(store[tranid] || "").replace(/^Stores\s*:\s*/i, "") : r.getText("entity") || "";
         }
