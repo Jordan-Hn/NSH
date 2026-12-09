@@ -6,7 +6,8 @@
 //   0. delivered to our own warehouse = a pickup, whatever else the order says (9/12/2026).
 //   1. the order's Ship Via, when it names a courier. Most orders only have a price there
 //      ("$32 Freight", "No charge"), which says nothing about the courier.
-//   2. what the customer's past shipments mostly went on.
+//   2. what the customer's past shipments mostly went on. Samples accounts send to all sorts of
+//      people, so only their shipments to the same postcode count (9/12/2026).
 //   3. Chill, so the ship-to state.
 // Whenever that comes out as Chill but Chill doesn't deliver to the address, it's the
 // customer's usual other courier (e.g. PU), else ST.
@@ -24,7 +25,9 @@
     }
   })();
   const setting = (k, d) => (SET[k] === undefined ? d : SET[k]);
-  const col = (n, s) => new window.nlobjSearchColumn(n, null, s || null);
+  // The page the look-ups run on: Ship Orders lends its own, as each page only allows so many.
+  let nw = window;
+  const col = (n, s) => new nw.nlobjSearchColumn(n, null, s || null);
   const anyIs = (field, values) => values.reduce((a, v) => a.concat(a.length ? ["OR"] : [], [[field, "is", v]]), []);
 
   // ---------- Ship Via ----------
@@ -97,7 +100,7 @@
     const months = Math.min(36, Math.max(1, Number(setting("waveGuessMonths", 12)) || 12));
     const byMethod = methodCodes();
     for (let i = 0; i < ents.length; i += 10) {
-      (window.nlapiSearchRecord(
+      (nw.nlapiSearchRecord(
         "itemfulfillment",
         null,
         [["entity", "anyof", ents.slice(i, i + 10)], "AND", ["mainline", "is", "T"], "AND", ["trandate", "onorafter", "daysago" + Math.round(months * 30.4)], "AND", ["shipmethod", "noneof", "@NONE@"]],
@@ -105,10 +108,10 @@
       ) || []).forEach((r) => {
         const e = r.getValue("entity");
         if (!e) return;
-        const d = window.nlapiStringToDate ? window.nlapiStringToDate(r.getValue("trandate")) : null;
+        const d = nw.nlapiStringToDate ? nw.nlapiStringToDate(r.getValue("trandate")) : null;
         const name = String(r.getText("shipmethod") || "").trim();
         const pickup = /^custom$/i.test(name) && r.getValue("statusref") === "shipped" && !r.getValue("custbodyrsc_freight_carrier_consid");
-        (hist[e] = hist[e] || []).push({ code: byMethod[r.getValue("shipmethod")] || (pickup ? "PU" : ""), day: d ? d.getTime() : 0, zip: r.getValue("shipzip") || "", st: stType(name) });
+        (hist[e] = hist[e] || []).push({ code: byMethod[r.getValue("shipmethod")] || (pickup ? "PU" : ""), day: d ? d.getTime() : 0, zip: r.getValue("shipzip") || "", st: stType(name), samples: /^samples\b/i.test(r.getText("entity") || "") });
       });
     }
     return hist;
@@ -131,12 +134,12 @@
     const zips = [...new Set(known.map((x) => String(x.zip).trim()))];
     const onList = new Set();
     for (let i = 0; i < zips.length; i += 40)
-      (window.nlapiSearchRecord(CHILL_TYPE, null, [anyIs(CHILL_POSTCODE, zips.slice(i, i + 40))], [col(CHILL_POSTCODE, "group")]) || []).forEach((r) => onList.add(String(r.getValue(CHILL_POSTCODE, null, "group")).trim()));
+      (nw.nlapiSearchRecord(CHILL_TYPE, null, [anyIs(CHILL_POSTCODE, zips.slice(i, i + 40))], [col(CHILL_POSTCODE, "group")]) || []).forEach((r) => onList.add(String(r.getValue(CHILL_POSTCODE, null, "group")).trim()));
     const left = known.filter((x) => !onList.has(String(x.zip).trim()));
     const names = [...new Set(left.reduce((a, x) => a.concat(String(x.city).trim().toUpperCase(), suburbKey(x.city)), []))];
     const places = [];
     for (let i = 0; i < names.length; i += 40)
-      (window.nlapiSearchRecord(CHILL_TYPE, null, [anyIs(CHILL_SUBURB, names.slice(i, i + 40))], [col(CHILL_SUBURB, "group"), col(CHILL_STATE, "group")]) || []).forEach((r) =>
+      (nw.nlapiSearchRecord(CHILL_TYPE, null, [anyIs(CHILL_SUBURB, names.slice(i, i + 40))], [col(CHILL_SUBURB, "group"), col(CHILL_STATE, "group")]) || []).forEach((r) =>
         places.push({ key: suburbKey(r.getValue(CHILL_SUBURB, null, "group")), state: String(r.getValue(CHILL_STATE, null, "group") || "").toUpperCase() })
       );
     left.forEach((x) => {
@@ -155,7 +158,7 @@
   function ownPlaces() {
     if (places) return places;
     const found = [];
-    (window.nlapiSearchRecord("location", null, [["internalid", "anyof", OWN_PLACES]], [col("address1"), col("address2"), col("city"), col("zip")]) || []).forEach((r) => {
+    (nw.nlapiSearchRecord("location", null, [["internalid", "anyof", OWN_PLACES]], [col("address1"), col("address2"), col("city"), col("zip")]) || []).forEach((r) => {
       const m = STREET.exec((r.getValue("address1") || "") + "\n" + (r.getValue("address2") || ""));
       if (m) found.push({ from: Number(m[1]), to: Number(m[2] || m[1]), street: new RegExp("(\\d+)\\s*,?\\s+" + m[3] + "\\b", "i"), city: suburbKey(r.getValue("city")), zip: String(r.getValue("zip") || "").trim() });
     });
@@ -182,7 +185,7 @@
   // A look-up that fails is skipped, so it falls back to the next best thing.
   function decide(all) {
     const out = {};
-    if (!all.length || typeof window.nlapiSearchRecord !== "function") return out;
+    if (!all.length || typeof nw.nlapiSearchRecord !== "function") return out;
     const list = all.filter((x) => !atWarehouse(x));
     all.forEach((x) => !list.includes(x) && (out[x.order] = { code: "PU", from: "warehouse" }));
     if (!list.length) return out;
@@ -204,9 +207,13 @@
     // Ship Via settles it, unless it's Chill: the address might need the usual other courier.
     const ask = list.filter((x) => x.entity && (!via[x.order] || via[x.order] === "CHILL"));
     const hist = setting("waveGuess", true) && ask.length ? attempt("past shipments", () => history([...new Set(ask.map((x) => x.entity))])) : {};
+    const pastOf = (x) => {
+      const zip = String(x.zip || "").trim();
+      return (hist[x.entity] || []).filter((h) => !h.samples || (zip && String(h.zip).trim() === zip));
+    };
     const pick = {};
     list.forEach((x) => {
-      const g = via[x.order] ? null : pickGuess(hist[x.entity] || [], Object.assign({ zip: x.zip }, opts));
+      const g = via[x.order] ? null : pickGuess(pastOf(x), Object.assign({ zip: x.zip }, opts));
       pick[x.order] = via[x.order] ? { code: via[x.order], from: "via" } : g ? { code: g.code, from: "past" } : { code: "CHILL", from: "state" };
     });
     const chilled = list.filter((x) => pick[x.order].code === "CHILL");
@@ -214,7 +221,7 @@
     list.forEach((x) => {
       let p = pick[x.order];
       if (cant[x.order]) {
-        const other = pickGuess((hist[x.entity] || []).filter((h) => h.code !== "CHILL"), Object.assign({ zip: x.zip }, opts));
+        const other = pickGuess(pastOf(x).filter((h) => h.code !== "CHILL"), Object.assign({ zip: x.zip }, opts));
         p = { code: other ? other.code : "ST", from: "nochill" };
       }
       out[x.order] = p;
@@ -237,8 +244,14 @@
     return out;
   }
   // The tracker's COURIER for the same pick: { order: "CHILL" | "STE" | "STP" | "FW" | "PICKUP" | own code }
-  function couriers(list) {
-    const got = decide(list);
+  function couriers(list, page) {
+    let got;
+    try {
+      nw = page || window;
+      got = decide(list);
+    } finally {
+      nw = window;
+    }
     const out = {};
     Object.keys(got).forEach((o) => (out[o] = got[o].code === "PU" ? "PICKUP" : got[o].code === "ST" ? got[o].st : got[o].code));
     return out;

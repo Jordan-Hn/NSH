@@ -38,11 +38,20 @@ function setOff(off, save) {
     chrome.action.setTitle({ title: "" });
   } else if (typeof showHelperState === "function") showHelperState();
 }
+// The same address AutoPrint uses (autoprint/settings.ini, this PC's own file).
+async function channelUrl() {
+  try {
+    const ini = await (await fetch(chrome.runtime.getURL("autoprint/settings.ini"), { cache: "no-store" })).text();
+    const m = /^\s*ChannelUrl\s*=\s*(https:\/\/raw\.githubusercontent\.com\/\S+)\s*$/im.exec(ini);
+    if (m) return m[1];
+  } catch (e) {}
+  return SWITCH_URL;
+}
 async function checkSwitch(force) {
   if (!force && Date.now() - switchCheckedAt < 5 * 60000) return;
   switchCheckedAt = Date.now();
   try {
-    const res = await fetch(SWITCH_URL + "?t=" + Date.now(), { cache: "no-store" });
+    const res = await fetch((await channelUrl()) + "?t=" + Date.now(), { cache: "no-store" });
     if (res.status === 404) return setOff(false, true); // no switch file = on
     if (!res.ok) return; // GitHub trouble: keep the last answer
     const j = await res.json();

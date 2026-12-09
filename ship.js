@@ -467,7 +467,7 @@
         const o = String(r.getValue("tranid")).toUpperCase();
         if (!chunk.includes(o)) return;
         // state: the ship-to state, for rows pasted without one (2/12/2026).
-        info[o] = { id: r.getId(), customer: r.getText("entity"), state: stateCodeOf(r.getValue("shipstate")), shipTo: { address: r.getValue("shipaddress") || "", city: r.getValue("shipcity") || "", zip: r.getValue("shipzip") || "" }, status: r.getText("statusref"), statusRef: r.getValue("statusref"), shipVia: r.getText("shipmethod"), ifs: [], invoices: [], short: [], wave: "", waveStatus: "" };
+        info[o] = { id: r.getId(), customer: r.getText("entity"), customerId: r.getValue("entity") || "", shipViaId: r.getValue("shipmethod") || "", state: stateCodeOf(r.getValue("shipstate")), shipTo: { address: r.getValue("shipaddress") || "", city: r.getValue("shipcity") || "", zip: r.getValue("shipzip") || "" }, status: r.getText("statusref"), statusRef: r.getValue("statusref"), shipVia: r.getText("shipmethod"), ifs: [], invoices: [], short: [], wave: "", waveStatus: "" };
       });
     }
     // Transfer orders: the "customer" is the store (the TO's To Location).
@@ -1223,6 +1223,23 @@
     if (w.nlapiGetFieldValue("shipmethod") !== p.method.id)
       throw step(where, "Ready Freight changed the method to " + was + ", which usually means it can't use " + p.method.name + " for this address. Check the address (SOP 3)");
   }
+  // The state and the postcode disagree (9/12/2026, e.g. North Sydney VIC 2060): when the suburb
+  // goes with that postcode on the list, two of the three agree and the state is the mistake.
+  // Returns the right state, or "" when it isn't clear (e.g. Melbourne VIC 2000).
+  function rightState(city, zip, state, find) {
+    const byZip = stateFromPostcode(zip);
+    const was = stateCodeOf(state);
+    if (!city || !byZip || !was || was === byZip) return "";
+    const pair = find("postcode", String(zip).trim()).filter((r) => suburbKey(r.suburb) === suburbKey(city));
+    return pair.length && pair.every((r) => stateCodeOf(r.state) === byZip) ? byZip : "";
+  }
+  // The row follows a corrected state: sleeve code and the STATE cell for Copy Rows.
+  function useState(row, was, now) {
+    if (row.state !== was) return;
+    row.state = now;
+    const at = row.cells.findIndex((c) => c.trim().toUpperCase() === was);
+    if (at >= 0) row.cells[at] = now;
+  }
   async function fixStateWhenReady(w, where, keepLine3, chill, startrack) {
     for (let i = 0; ; i++) {
       try {
@@ -1392,11 +1409,13 @@
     if (country === "AU" && badState(state, zip)) {
       const byName = stateCodeOf(state);
       const byZip = stateFromPostcode(zip);
-      if (byName && byZip && byName !== byZip) {
+      const right = byName && byZip && byName !== byZip ? rightState(city, zip, state, chillFind) : "";
+      if (right) w.__nshState = { was: byName, now: right };
+      if (byName && byZip && byName !== byZip && !right) {
         s.cancel();
         throw step(where, "the address says " + state + " but postcode " + zip + " is in " + byZip + ". Fix the address by hand");
       }
-      code = byName || byZip;
+      code = right || byName || byZip;
       if (!code) {
         s.cancel();
         throw step(where, 'the address state "' + state + '" isn\'t a state, and postcode "' + zip + "\" doesn't say which. Fix the address by hand");
@@ -1668,6 +1687,7 @@
       say("Checking the address...");
       const fixed = await fixStateWhenReady(w, "Shipping", p.row.courier === "PICKUP", p.row.courier === "CHILL", nameMax(p.row.courier));
       if (fixed) p.fixedState = fixed;
+      followState(p, w);
       say("Setting Shipped, " + p.method.name + "...");
       w.nlapiSetFieldValue("shipstatus", "C");
       await sleep(1200);
@@ -1762,6 +1782,7 @@
         await formReady(w);
         const fixed = await fixStateWhenReady(w, "Shipped, no consignment, not billed", p.row.courier === "PICKUP", p.row.courier === "CHILL", nameMax(p.row.courier));
         if (fixed) p.fixedState = fixed;
+        followState(p, w);
         w.nlapiSetFieldValue("shipmethod", p.method.id);
         await sleep(2000);
         await carrierFilled(w);
@@ -2373,6 +2394,20 @@
     if (/FREEWAY/.test(n)) return "FW";
     return "OTHER"; // e.g. DHL, Australia Post, Custom: no courier-specific rules
   }
+  function followState(p, w) {
+    if (!w.__nshState) return;
+    useState(p.row, w.__nshState.was, w.__nshState.now);
+    p.code = sleeveCode(p.row);
+  }
+  // A method picked by hand: the order follows that courier's rules.
+  function useMethod(p, m) {
+    p.method = { id: m.id, name: m.name };
+    p.methodChosen = true;
+    p.row.courier = courierOfMethod(m.name, p.row.courier);
+    p.code = sleeveCode(p.row);
+    // A courier we put in the row follows the method, so Copy Rows gives the one it went on.
+    if (p.picked && p.row.connoteAt > 0) p.row.cells[p.row.connoteAt - 1] = courierCodes().find((k) => COURIERS[k].method.id === m.id) || courierCodes().find((k) => courierOfMethod(COURIERS[k].method.name) === p.row.courier && p.row.courier !== "OTHER") || "";
+  }
   function methodCell(p, i) {
     if (p.action !== "ship" || p.push || !p.method) return esc(p.method ? p.method.name : "");
     const list = shipMethods().slice();
@@ -2388,25 +2423,97 @@
   // the pasted line and checks the list again, so every usual check still runs.
   const PKG_RE = /^(\d+)(CTNS?|CARTONS?|PLTS?|PALLETS?)(?:\+?(\d+)(CTNS?|CARTONS?|PLTS?|PALLETS?))?$/;
   const canFill = (p) => !p.row.isTO && !p.row.dupe && p.rec && !p.done && (p.why === "No PLT/CTN (not picked yet)" || p.why === "Courier not recognised");
+  const badCourier = (p) => p.action === "flag" && /on a pallet|^Myer should/.test(p.why);
+  const courierOnly = (p) => p.why === "Courier not recognised";
   // The first code of each Couriers row (CHILL, STE, STP, FW, PICKUP, ...).
   const courierCodes = () => [...new Set((setting("couriers", null) || oldCourierSettings() || DEFAULT_COURIERS).map((c) => String((c && c.codes) || "").split(",")[0].trim().toUpperCase()).filter((k) => COURIERS[k]))];
-  // Best guess for the courier: the row's, else a pickup when it's delivered to our own warehouse
-  // (9/12/2026), else the order's Ship Via.
-  function guessCourier(p) {
-    if (p.row.courier && COURIERS[p.row.courier]) return p.row.courier;
-    const here = window.nshTicketCode && window.nshTicketCode.atWarehouse(p.rec.shipTo);
-    const fam = here ? "PICKUP" : family(p.rec.shipVia);
-    const want = fam === "ST" ? "STE" : fam;
-    return courierCodes().find((k) => k === want || (COURIERS[k] && courierOfMethod(COURIERS[k].method.name) === want)) || "";
+  // No courier pasted: the one Bulk Waves, Bulk Print and the tracker rows would pick
+  // (ticketcode.js, 9/12/2026). Kept per order, so checking the list again never changes it.
+  const courierPicks = {};
+  function pickCouriers(plans) {
+    const ask = plans.filter((p) => courierPicks[p.row.so] === undefined);
+    if (ask.length) {
+      let got = {};
+      try {
+        if (window.nshTicketCode)
+          got = window.nshTicketCode.couriers(ask.map((p) => Object.assign({ order: p.row.so, entity: p.rec.customerId, state: p.rec.state, via: p.rec.shipViaId, viaName: p.rec.shipVia }, p.rec.shipTo)), ns());
+      } catch (e) {
+        console.warn("[NetSuite Helper] couriers not picked", e);
+      }
+      const codes = courierCodes();
+      ask.forEach((p) => {
+        const fam = family(p.rec.shipVia);
+        const want = got[p.row.so] || (fam === "ST" ? "STE" : fam);
+        const code = want && (codes.find((k) => k === want) || codes.find((k) => courierOfMethod(COURIERS[k].method.name) === want));
+        if (code) courierPicks[p.row.so] = code;
+      });
+    }
+    plans.forEach((p) => (p.pick = courierPicks[p.row.so] || ""));
   }
-  function fillCells(p, i) {
+  // Is the row's courier really blank? Something there we don't know (UBER, a typo, a connote
+  // with no courier) is never swapped for a pick: that one is chosen by hand.
+  const NOT_COURIER = /^(|\d+\s*(CTNS?|CARTONS?|PLTS?|PALLETS?)\b.*|\d{1,2}\/\d{1,2}\/\d{2,4}|YES|NO)$/i;
+  const stateCell = (row) => row.cells.findIndex((c) => STATES.includes(c.trim().toUpperCase()));
+  function courierBlank(row) {
+    const s = stateCell(row);
+    const so = row.cells.findIndex((c) => c.trim().toUpperCase() === row.so);
+    const look = s >= 0 ? row.cells.slice(s + 1, NOT_COURIER.test((row.cells[s + 1] || "").trim()) && (row.cells[s + 1] || "").trim() ? s + 2 : s + 3) : row.cells.slice(so + 2);
+    return look.every((c) => NOT_COURIER.test(c.trim()));
+  }
+  // The row with the courier in its own (blank) cell, or added on like Use These.
+  function withCourier(row, code) {
+    const s = stateCell(row);
+    const cells = row.cells.slice();
+    let line;
+    if (s >= 0 && cells[s + 1] !== undefined && !cells[s + 1].trim() && cells[s + 2] !== undefined && !cells[s + 2].trim()) {
+      cells[s + 1] = code;
+      line = cells.join("\t");
+    } else line = filledLine(row, code, row.qtyText);
+    return Object.assign(parseRows(line)[0], { line: row.line, raw: row.raw, customer: row.customer });
+  }
+  // plan(), with a courier picked for the rows that have packages but no courier. They're ready
+  // to ship, and the Method box changes it. A pick that can't ship as it is (StarTrack or Freeway
+  // on a pallet, Myer not on Chill) leaves the courier to be chosen.
+  function planList(rows, info) {
+    // A wrong state in the address is put right before the courier and the sleeve code.
+    rows.forEach((row) => {
+      const rec = info[row.so];
+      if (!rec || !rec.shipTo || row.isTO) return;
+      if (!rec.stateWas) {
+        let right = "";
+        try {
+          right = rightState(rec.shipTo.city, rec.shipTo.zip, rec.state, chillFind);
+        } catch (e) {
+          console.warn("[NetSuite Helper] state not checked", e);
+        }
+        if (right) Object.assign(rec, { stateWas: rec.state, state: right });
+      }
+      if (rec.stateWas) useState(row, rec.stateWas, rec.state);
+    });
+    const plans = planCouriers(rows, info);
+    plans.forEach((p) => p.action === "ship" && p.rec.stateWas && p.warn.push("State is " + p.rec.state + ", not " + p.rec.stateWas + " (fixed when it ships)"));
+    return plans;
+  }
+  function planCouriers(rows, info) {
+    const plans = plan(rows, info);
+    const need = plans.filter((p) => canFill(p) && !p.row.courier);
+    if (need.length) pickCouriers(need);
+    return plans.map((p) => {
+      if (!p.pick || p.why !== "Courier not recognised") return p;
+      if (!courierBlank(p.row)) return Object.assign(p, { pick: "" });
+      const q = plan([withCourier(p.row, p.pick)], info)[0];
+      if (badCourier(q)) return Object.assign(p, { pick: "" });
+      return Object.assign(q, { picked: p.pick });
+    });
+  }
+  function fillCells(p, i, typed) {
     const needCourier = !p.row.courier || !COURIERS[p.row.courier];
-    const pick = guessCourier(p);
+    const pick = typed && typed.courier != null ? typed.courier : p.pick;
     const courier = needCourier
       ? '<select class="nsh-ship-fill-cour" data-i="' + i + '" aria-label="Courier for ' + esc(p.row.so) + '"><option value="">Courier...</option>' +
         courierCodes().map((k) => '<option value="' + esc(k) + '"' + (k === pick ? " selected" : "") + ">" + esc(k) + "</option>").join("") + "</select>"
       : esc(p.method ? p.method.name : p.row.courier);
-    const pkgs = '<input type="text" class="nsh-ship-fill-pkg" data-i="' + i + '" size="7" placeholder="3CTNS" value="' + esc(p.row.qtyText) + '" aria-label="Packages for ' + esc(p.row.so) + '">';
+    const pkgs = '<input type="text" class="nsh-ship-fill-pkg" data-i="' + i + '" size="7" placeholder="3CTNS" value="' + esc((typed && typed.pkgs) || p.row.qtyText) + '" aria-label="Packages for ' + esc(p.row.so) + '">';
     return { courier, pkgs };
   }
   // The pasted line with the filled-in details added: state (if missing), courier (if missing), packages.
@@ -2434,7 +2541,12 @@
       if (type === "keydown" && fillEnter) fillEnter(+t.dataset.i);
     }, true));
 
-  async function checkList(text) {
+  // kept = what was already changed on the list (Use These checks it again): the boxes filled in,
+  // the methods picked and the orders unticked, by order number.
+  let checkTurn = 0;
+  async function checkList(text, kept) {
+    const turn = ++checkTurn;
+    kept = kept || { fill: {}, method: {}, off: {} };
     const box = getPanel().querySelector("#nsh-ship-confirm");
     const rows = parseRows(text);
     if (!rows.length) {
@@ -2442,6 +2554,7 @@
       return;
     }
     await freshLookups(500);
+    if (turn !== checkTurn) return; // checked again since, with more filled in
     let info;
     try {
       info = lookup([...new Set(rows.map((r) => r.so))]);
@@ -2449,11 +2562,16 @@
       alert("Ship orders: couldn't look the orders up in NetSuite. Refresh the page and try again.\n\n" + err.message);
       return;
     }
-    const plans = plan(rows, info);
+    const plans = planList(rows, info);
+    plans.forEach((p) => {
+      const m = p.action === "ship" && !p.push && kept.method[p.row.so];
+      if (m) useMethod(p, m);
+    });
+    const picked = plans.filter((p) => p.picked && p.action === "ship");
     const toShip = plans.filter((p) => p.action === "ship");
     const flagged = plans.filter((p) => p.action === "flag" && !canFill(p));
     const warned = toShip.filter((p) => p.warn.length);
-    const fills = plans.map((p, i) => (canFill(p) ? fillCells(p, i) : null));
+    const fills = plans.map((p, i) => (canFill(p) ? fillCells(p, i, kept.fill[p.row.so]) : null));
     // Connote and Invoice columns (3/12/2026), as in the finished table, when any row is already
     // done; those rows then just say "Already done".
     const doneCols = plans.some((p) => p.done);
@@ -2474,10 +2592,10 @@
             "</td><td>" + (fills[i] ? fills[i].courier : p.done ? esc(p.done.method) : methodCell(p, i)) + (fills[i] ? "" : p.push ? "<br>Store order, no packages: marked Shipped only" : p.done ? "" : p.row.isTO ? "<br>Store order: packing slip, not billed" : p.interflora ? (p.paper === "both" ? "<br>Packing slip and invoice" : "<br>Packing slip, not invoice") : "") +
             "</td><td>" + (fills[i] ? fills[i].pkgs : esc(pkgText(p.row))) + '</td><td class="nsh-ship-sleeve">' + esc(p.action === "ship" || p.done ? p.code : "") + "</td>" + doneCells(p) + '<td><span class="nsh-ship-status">' +
             (fills[i]
-              ? esc(p.why === "Courier not recognised" ? "Pick the courier" : "No PLT/CTN: fill in the packages") + '</span> <button type="button" class="nsh-ship-fill-go" data-i="' + i + '">Use These</button><span>'
+              ? esc(p.why === "Courier not recognised" ? "Pick the courier" : "No PLT/CTN: fill in the packages") + "</span>" + (courierOnly(p) ? "" : ' <button type="button" class="nsh-ship-fill-go" data-i="' + i + '">Use These</button>') + '<span>'
               : p.done
               ? "Already done"
-              : esc(p.action === "ship" ? (p.warn.join("; ") || "Ready") : (p.action === "flag" ? "Not shipped: " : "Skipped: ") + p.why)) + "</span>" +
+              : esc(p.action === "ship" ? ((p.picked ? ["No courier pasted, check the method"] : []).concat(p.warn).join("; ") || "Ready") : (p.action === "flag" ? "Not shipped: " : "Skipped: ") + p.why)) + "</span>" +
             // Already shipped by someone (or a run that stopped early): their labels may not be out.
             (p.action === "ship" && p.skipLabels
               ? '<br><label class="nsh-ship-labels"><input type="checkbox" data-order="' + esc(p.row.so) + '"> Print labels too (they didn\'t print)</label>'
@@ -2497,11 +2615,15 @@
     const msgs = [];
     if (flagged.length) msgs.push("Not shipped (do these by hand):\n" + flagged.map((p) => "  " + p.row.so + ": " + p.why).join("\n"));
     if (warned.length) msgs.push("Check these before you start:\n" + warned.map((p) => "  " + p.row.so + ": " + p.warn.join("; ")).join("\n"));
+    const tell = picked.filter((p) => !kept.told);
+    if (tell.length) msgs.push("No courier pasted, so one was picked. Change it under Method if it's wrong:\n" + tell.map((p) => "  " + p.row.so + ": " + p.picked).join("\n"));
     if (msgs.length) alert("Ship orders: check your list.\n\n" + msgs.join("\n\n"));
     bindCopyables(box);
     // Use These: the details go into the pasted line, then the list is checked again.
     const ta = getPanel().querySelector("#nsh-ship-input");
+    const used = new Set();
     const useFill = (i) => {
+      if (used.has(i)) return;
       const p = plans[i];
       const tr = box.querySelector('tr[data-i="' + i + '"]');
       const pkgBox = tr.querySelector(".nsh-ship-fill-pkg");
@@ -2516,13 +2638,41 @@
         return courBox.focus();
       }
       const line = filledLine(p.row, courBox ? courBox.value : "", pkgs);
+      // A courier that can't take it: say so and leave the box to choose again.
+      const q = courBox && plan(parseRows(line), info)[0];
+      if (q && badCourier(q)) {
+        courBox.value = "";
+        alert("Ship orders: " + p.row.so + ": " + q.why + ".\n\nPick another courier, or leave it out of this run.");
+        return courBox.focus();
+      }
       const at = ta.value.indexOf(p.row.raw);
       if (at < 0) return alert("Ship orders: couldn't find " + p.row.so + " in the box. Add the details to its row and click Check List.");
+      used.add(i);
       ta.value = ta.value.slice(0, at) + line + ta.value.slice(at + p.row.raw.length);
-      checkList(ta.value);
+      const keep = { fill: {}, method: {}, off: {}, told: true };
+      plans.forEach((x, n) => {
+        const r = box.querySelector('tr[data-i="' + n + '"]');
+        if (!r || x === p) return;
+        const pk = r.querySelector(".nsh-ship-fill-pkg");
+        const co = r.querySelector(".nsh-ship-fill-cour");
+        const on = r.querySelector(".nsh-ship-pick");
+        if (pk) keep.fill[x.row.so] = { pkgs: pk.value, courier: co ? co.value : null };
+        if (x.methodChosen) keep.method[x.row.so] = x.method;
+        if (on && !on.checked) keep.off[x.row.so] = true;
+      });
+      tr.querySelector(".nsh-ship-status").textContent = "Checking...";
+      setTimeout(() => checkList(ta.value, keep), 30); // lets "Checking..." show first
     };
     box.querySelectorAll(".nsh-ship-fill-go").forEach((btn) => (btn.onclick = () => useFill(+btn.dataset.i)));
     fillEnter = useFill;
+    // Only the courier missing (9/12/2026): choosing it is enough, there's no button.
+    box.querySelectorAll(".nsh-ship-fill-cour").forEach((sel) => {
+      const i = +sel.dataset.i;
+      if (!courierOnly(plans[i])) return;
+      const pkgBox = box.querySelector('.nsh-ship-fill-pkg[data-i="' + i + '"]');
+      sel.addEventListener("change", () => sel.value && useFill(i));
+      pkgBox.addEventListener("change", () => sel.value && useFill(i));
+    });
     const go = box.querySelector("#nsh-ship-go");
     // Unticking an order greys its row, says "Left out" and updates the button's count.
     const ticked = () => [...box.querySelectorAll(".nsh-ship-pick")].filter((cb) => cb.checked).map((cb) => plans[+cb.closest("tr").dataset.i]);
@@ -2555,15 +2705,17 @@
         });
         syncAll();
       };
+    picks.forEach((cb) => {
+      if (!kept.off[plans[+cb.closest("tr").dataset.i].row.so]) return;
+      cb.checked = false;
+      cb.dispatchEvent(new Event("change"));
+    });
     // Method dropdowns: the order ships with the chosen method and follows its courier's rules.
     box.querySelectorAll(".nsh-ship-method").forEach((sel) => {
       sel.addEventListener("change", () => {
         const p = plans[+sel.dataset.i];
         const m = shipMethods().find((x) => x.id === sel.value) || { id: sel.value, name: sel.options[sel.selectedIndex].text };
-        p.method = { id: m.id, name: m.name };
-        p.methodChosen = true;
-        p.row.courier = courierOfMethod(m.name, p.row.courier);
-        p.code = sleeveCode(p.row);
+        useMethod(p, m);
         const tr = sel.closest("tr");
         const sleeve = tr.querySelector(".nsh-ship-sleeve");
         if (sleeve) sleeve.textContent = p.code;
@@ -2921,7 +3073,9 @@
         try {
           const rows = parseRows(text);
           await freshLookups(500);
-          fresh = plan(rows, lookup([...new Set(rows.map((r) => r.so))]));
+          // Couriers picked before the dry run stay the same.
+          plans.forEach((x) => x.picked && (courierPicks[x.row.so] = x.picked));
+          fresh = planList(rows, lookup([...new Set(rows.map((r) => r.so))]));
           // Orders unticked before the dry run stay left out.
           const leftOut = new Set(plans.filter((x) => x.why === "Left out of this run").map((x) => x.row.so));
           fresh.forEach((x) => {
@@ -2932,11 +3086,7 @@
           // Methods picked in the dropdown before the dry run carry over too.
           plans.filter((x) => x.methodChosen).forEach((old) => {
             const x = fresh.find((f) => f.row.so === old.row.so && f.action === "ship" && !f.push);
-            if (!x) return;
-            x.method = old.method;
-            x.methodChosen = true;
-            x.row.courier = old.row.courier;
-            x.code = sleeveCode(x.row);
+            if (x) useMethod(x, old.method);
           });
         } catch (err) {
           alert("Ship orders: couldn't look the orders up in NetSuite again. Refresh the page and try again.");
@@ -2975,7 +3125,7 @@
   // ---------- start ----------
 
   if (window.__nshShipTest) {
-    Object.assign(window.__nshShipTest, { changedWords, noteHtml, shortName, fitPhone, fitLines, fitToCourier, limitsOf, courierOfMethod, parseRows, methodFor, sleeveCode, pkgFor, sameCustomer, plan, pasteBack, family, stateFromPostcode, badState, stateCodeOf, fixState, openPage, nextLoad, formReady, readFulfilment, saveFulfilment, waitConnote, runOrder, shipAsCustom, billInBackgroundTab, canFill, filledLine, queuePrint, flushPrints, mergeForManual, restoreJob, leftToDo, chillCheck, suburbKey });
+    Object.assign(window.__nshShipTest, { changedWords, noteHtml, shortName, fitPhone, fitLines, fitToCourier, limitsOf, courierOfMethod, parseRows, methodFor, sleeveCode, pkgFor, sameCustomer, plan, pasteBack, family, stateFromPostcode, badState, stateCodeOf, fixState, openPage, nextLoad, formReady, readFulfilment, saveFulfilment, waitConnote, runOrder, shipAsCustom, billInBackgroundTab, canFill, filledLine, planList, rightState, followState, courierBlank, useMethod, queuePrint, flushPrints, mergeForManual, restoreJob, leftToDo, chillCheck, suburbKey });
     return;
   }
   // For checking the suburb/postcode rules against the live Chill list (read-only).
