@@ -199,7 +199,7 @@
     p.id = "nsh-open-panel";
     p.className = "nsh-wave-panel";
     p.innerHTML =
-      '<div class="nsh-fg-title" role="button" aria-expanded="true"><span class="nsh-chevron"></span><span class="nsh-fg-text">Bulk Open</span></div>' +
+      '<div class="nsh-fg-title" role="button" aria-expanded="true"><span class="nsh-chevron"></span><span class="nsh-fg-text">Quick Open</span></div>' +
       '<div class="nsh-fg-body">' +
       '<label class="nsh-label" for="nsh-open-input">Any numbers, codes or names</label>' +
       '<textarea id="nsh-open-input" rows="4" placeholder="TO12345&#10;SO123456"></textarea>' +
@@ -384,7 +384,7 @@
     try {
       ids = lookup(list);
     } catch (err) {
-      alert("Bulk open: couldn't look the numbers up in NetSuite. Refresh the page and try again.");
+      alert("Quick Open: couldn't look the numbers up in NetSuite. Refresh the page and try again.");
       return;
     }
     const missing = list.filter((n) => !ids[n]);
@@ -409,7 +409,7 @@
     try {
       localStorage.setItem(LAST_KEY, JSON.stringify({ saved: Date.now(), text: p.querySelector("#nsh-open-input").value, html: box.innerHTML, found: found.length, blocked }));
     } catch (e) {}
-    if (missing.length) alert("Bulk open: not found in NetSuite (not opened):\n  " + missing.map(label).join("\n  "));
+    if (missing.length) alert("Quick Open: not found in NetSuite (not opened):\n  " + missing.map(label).join("\n  "));
   }
 
   if (window.__nshOpenTest) {

@@ -586,7 +586,7 @@
     if (j.dismissed) saveLast(Object.assign(j, { dismissed: false }));
     const ok = j.rows.filter((r) => r.state === "ok").length;
     fill(
-      "Bulk Print: Restored Job, " + ok + " of " + j.rows.length + " ready",
+      "Ticket Printing: Restored Job, " + ok + " of " + j.rows.length + " ready",
       '<table class="nsh-wave-table"><tr><th>Order</th><th>Customer</th><th>Wave</th><th>Code</th><th></th></tr>' +
         j.rows
           .map((r) => {
@@ -612,7 +612,7 @@
         if (!info) {
           e.target.disabled = false;
           e.target.textContent = "Get Tickets Again";
-          alert("Bulk print: couldn't look the orders up in NetSuite. Refresh the page and try again.");
+          alert("Ticket Printing: couldn't look the orders up in NetSuite. Refresh the page and try again.");
           return;
         }
         build(j.orders.filter((o) => info[o]), info, j.text, j.stamps, { waves: j.waves, sentAt: j.sentAt });
@@ -627,7 +627,7 @@
 
   function renderInput(text) {
     const panel = fill(
-      "Bulk Print",
+      "Ticket Printing",
       '<label class="nsh-label" for="nsh-print-input">TO or SO numbers</label>' +
         '<textarea id="nsh-print-input" rows="6" placeholder="TO12345&#10;TO12346&#10;SO123456"></textarea>' +
         '<div class="nsh-wave-actions"><button type="button" id="nsh-print-check">Check List</button></div>' +
@@ -658,7 +658,7 @@
       conv = posToTOs(text);
     } catch (err) {}
     if (!conv) {
-      alert("Bulk print: couldn't look the store POs up in NetSuite. Refresh the page and try again.");
+      alert("Ticket Printing: couldn't look the store POs up in NetSuite. Refresh the page and try again.");
       return;
     }
     const parsed = parseOrders(conv.text);
@@ -687,7 +687,7 @@
       btn.disabled = false;
       btn.textContent = "Check List";
       if (!info) {
-        alert("Bulk print: couldn't look the orders up in NetSuite. Refresh the page and try again.");
+        alert("Ticket Printing: couldn't look the orders up in NetSuite. Refresh the page and try again.");
         return;
       }
       const missing = parsed.good.filter((o) => !info[o]);
@@ -817,7 +817,7 @@
   // opts: waves = Copy Wave Numbers' text, auto = send when ready, sentAt = when they were last sent.
   async function build(orders, info, text, stamps, opts) {
     if (typeof window.PDFLib === "undefined") {
-      alert("Bulk print: the PDF tool didn't load. Reload the extension and refresh this page.");
+      alert("Ticket Printing: the PDF tool didn't load. Reload the extension and refresh this page.");
       return;
     }
     const rows = orders.map((o) => ({ order: o, state: "waiting", note: "" }));
@@ -852,7 +852,7 @@
       const r = rows[k];
       r.state = "getting";
       r.note = "Getting ticket...";
-      draw("Bulk Print: " + k + " of " + rows.length + " ready");
+      draw("Ticket Printing: " + k + " of " + rows.length + " ready");
       try {
         parts.push(await fetchTicket(r.order, info[r.order]));
         partStamps.push(stamps ? stamps[r.order] || null : null);
@@ -863,7 +863,7 @@
         r.note = "Failed: " + err.message;
         const done = rows.filter((x) => x.state === "ok").map((x) => x.order);
         alert(
-          "Bulk print stopped at " + r.order + ".\n\n" + err.message +
+          "Ticket Printing stopped at " + r.order + ".\n\n" + err.message +
             (done.length ? "\n\nThese tickets were already fetched (and marked printed): " + done.join(", ") + ". You can still print them." : "")
         );
         rows.slice(k + 1).forEach((x) => (x.note = "Not started"));
@@ -876,7 +876,7 @@
 
     const okCount = parts.length;
     if (!okCount) {
-      draw("Bulk Print: Stopped", '<div class="nsh-wave-actions"><button type="button" id="nsh-print-new">New List</button></div>');
+      draw("Ticket Printing: Stopped", '<div class="nsh-wave-actions"><button type="button" id="nsh-print-new">New List</button></div>');
       getPanel().querySelector("#nsh-print-new").onclick = () => {
         putAwayLast();
         renderInput(text);
@@ -884,12 +884,12 @@
       return;
     }
 
-    draw("Bulk Print: Joining " + okCount + " tickets...");
+    draw("Ticket Printing: Joining " + okCount + " tickets...");
     let pdfBytes;
     try {
       pdfBytes = await mergePdfs(parts, partStamps);
     } catch (err) {
-      alert("Bulk print: couldn't join the tickets into one PDF. " + err.message);
+      alert("Ticket Printing: couldn't join the tickets into one PDF. " + err.message);
       return;
     }
     const newUrl = () => {
@@ -900,7 +900,7 @@
 
     const stopped = okCount < rows.length;
     draw(
-      "Bulk Print: " + (stopped ? "Stopped, " + okCount + " of " + rows.length + " ready" : okCount + " Tickets Ready"),
+      "Ticket Printing: " + (stopped ? "Stopped, " + okCount + " of " + rows.length + " ready" : okCount + " Tickets Ready"),
       '<div class="nsh-wave-actions">' +
         '<button type="button" class="nsh-primary" id="nsh-print-auto">Send to AutoPrint</button>' +
         '<button type="button" id="nsh-print-print">Print</button>' +
@@ -939,7 +939,7 @@
             openLink.href = lastPdfUrl;
           }
         } catch (err) {
-          alert("Bulk print: couldn't put the change on the tickets. Use New List and check the list again. " + err.message);
+          alert("Ticket Printing: couldn't put the change on the tickets. Use New List and check the list again. " + err.message);
           return; // stays locked: the PDF still has the old stamps
         }
         joining--;
@@ -971,7 +971,7 @@
         status.textContent = "Sent to AutoPrint. It should print on the page printer in a few seconds. If nothing prints, check the AutoPrint helper is running.";
       } else {
         status.textContent = "Couldn't send to AutoPrint: " + res.error;
-        alert("Bulk print: couldn't send to AutoPrint.\n\n" + res.error + "\n\nUse Print instead.");
+        alert("Ticket Printing: couldn't send to AutoPrint.\n\n" + res.error + "\n\nUse Print instead.");
       }
     };
     autoBtn.onclick = send;
@@ -1082,7 +1082,7 @@
     return;
   }
 
-  if (toolOff("bulkPrint")) return; // the Bulk Print panel is turned off in Settings
+  if (toolOff("bulkPrint")) return; // the Ticket Printing panel is turned off in Settings
 
   // A change made in Settings shows in an open panel at once, as Bulk Waves.
   window.addEventListener("nsh-own-settings", () => {

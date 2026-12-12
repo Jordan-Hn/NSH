@@ -70,9 +70,9 @@ function buildPage() {
     ["online", "Online Orders page"],
     ["picking", "Pending Picking page"],
     ["shipOrders", "Ship Orders"],
-    ["bulkOpen", "Bulk Open"],
-    ["bulkWaves", "Bulk Waves"],
-    ["bulkPrint", "Bulk Print"],
+    ["bulkOpen", "Quick Open"],
+    ["bulkWaves", "Wave Creation"],
+    ["bulkPrint", "Ticket Printing"],
     ["copyRow", "Copy Tracker Row"],
     ["homeBox", "Home page box"],
     ["helperMenu", "Helper menu"],
@@ -444,8 +444,8 @@ function buildPage() {
   // Shortcuts: the tools in the Home box and Helper menu, in order, plus links of your own.
   // Keep in step with content.js TOOL_PAGES. null = the usual list.
   const SHORTCUT_TOOLS = [
-    ["pending", "Pending Orders"], ["online", "Online Orders"], ["picking", "Pending Picking"], ["bulkWaves", "Bulk Waves"], ["bulkPrint", "Bulk Print Picking Tickets"],
-    ["shipOrders", "Ship Orders"], ["bulkOpen", "Bulk Open"],
+    ["pending", "Pending Orders"], ["online", "Online Orders"], ["picking", "Pending Picking"], ["bulkWaves", "Wave Creation"], ["bulkPrint", "Ticket Printing"],
+    ["shipOrders", "Ship Orders"], ["bulkOpen", "Quick Open"],
   ];
   const usualShortcut = (key) => ({ key, home: key !== "picking", menu: true }); // Pending Picking: Helper menu only
   const usualShortcuts = () => SHORTCUT_TOOLS.map(([key]) => usualShortcut(key));

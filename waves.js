@@ -1127,7 +1127,7 @@
     });
     clearOrder(s);
     allowLeave();
-    alert("Bulk waves stopped" + (order ? " at " + order : "") + ".\n\n" + why + "\n\nAll tabs in this run will stop.");
+    alert("Wave Creation stopped" + (order ? " at " + order : "") + ".\n\n" + why + "\n\nAll tabs in this run will stop.");
     if (location.pathname === CRITERIA_PATH) renderPanel();
     else goToCriteria();
   }
@@ -1171,7 +1171,7 @@
     const job = readJob();
     const total = job ? job.items.length : 0;
     setBarText(
-      "Bulk waves: " + (job ? doneCount(job) : 0) + " of " + total + " done" +
+      "Wave Creation: " + (job ? doneCount(job) : 0) + " of " + total + " done" +
         (s.order ? " | " + (s.helper ? "helper" : "this tab") + ": " + s.order + (status ? " (" + status + ")" : "") : "") +
         (sessionStorage.getItem("nshWavesPopupNote") ? " | Pop-ups blocked, fewer tabs in use" : "")
     );
@@ -1198,14 +1198,14 @@
         order = await updateJob((job) => {
           if (!job) return null;
           const problem = cleanupStale(job, s.tab, Date.now(), waveForOrder);
-          if (problem) setTimeout(() => alert("Bulk waves stopped.\n\n" + problem), 0);
+          if (problem) setTimeout(() => alert("Wave Creation stopped.\n\n" + problem), 0);
           return claimNext(job, s.tab, Date.now());
         });
         if (order) break;
         const job = readJob();
         if (!job || job.stopped || isFinished(job)) break;
         progressBar(s, "");
-        setBarText("Bulk waves: " + doneCount(job) + " of " + job.items.length + " done | this tab: waiting for other tabs");
+        setBarText("Wave Creation: " + doneCount(job) + " of " + job.items.length + " done | this tab: waiting for other tabs");
         await sleep(1500);
       }
       if (!order) {
@@ -1408,11 +1408,11 @@
       }
       if (verdict.startsWith("stale:")) {
         clearOrder(s);
-        alert("Bulk waves stopped.\n\n" + verdict.slice(6));
+        alert("Wave Creation stopped.\n\n" + verdict.slice(6));
         return goToCriteria();
       }
       writeSess(null);
-      alert("Bulk waves: this tab lost track of " + order + " (the run was cleared or taken over). Nothing was saved from this tab.");
+      alert("Wave Creation: this tab lost track of " + order + " (the run was cleared or taken over). Nothing was saved from this tab.");
       return goToCriteria();
     }
 
@@ -1532,7 +1532,7 @@
         }
       });
       clearOrder(s);
-      alert("Bulk waves stopped.\n\n" + problem + "\n\nAll tabs in this run will stop.");
+      alert("Wave Creation stopped.\n\n" + problem + "\n\nAll tabs in this run will stop.");
       return goToCriteria();
     }
     clearOrder(s);
@@ -1587,7 +1587,7 @@
     let job = readJob();
     if (job && !job.stopped && !isFinished(job)) {
       const problem = await updateJob((j) => (j ? cleanupStale(j, "", Date.now(), waveForOrder) : ""));
-      if (problem) alert("Bulk waves stopped.\n\n" + problem);
+      if (problem) alert("Wave Creation stopped.\n\n" + problem);
       job = readJob();
     }
     if (!job) return renderInput(panel);
@@ -1603,7 +1603,7 @@
       });
       if (issues && issues.length) {
         alert(
-          "Bulk waves " + (job.stopped ? "stopped" : "finished") + " with " + issues.length +
+          "Wave Creation " + (job.stopped ? "stopped" : "finished") + " with " + issues.length +
             " thing" + (issues.length > 1 ? "s" : "") + " to check:\n\n" + issues.slice(0, 15).join("\n") +
             (issues.length > 15 ? "\n...and " + (issues.length - 15) + " more (see the list)." : "")
         );
@@ -1615,7 +1615,7 @@
     panelMode = "input";
     fill(
       panel,
-      "Bulk Waves",
+      "Wave Creation",
       '<label class="nsh-label" for="nsh-wave-input">TO or SO numbers</label>' +
         '<textarea id="nsh-wave-input" rows="6" placeholder="TO12345&#10;SO123456&#10;800012345"></textarea>' +
         '<div class="nsh-wave-actions"><button type="button" id="nsh-wave-check">Check List</button></div>' +
@@ -1638,7 +1638,7 @@
         conv = posToTOs(ta.value);
       } catch (err) {}
       if (!conv) {
-        alert("Bulk waves: couldn't look the store POs up in NetSuite. Refresh the page and try again.");
+        alert("Wave Creation: couldn't look the store POs up in NetSuite. Refresh the page and try again.");
         return;
       }
       const parsed = parseOrders(conv.text);
@@ -1662,7 +1662,7 @@
             try {
               found.guess = window.nshTicketCode ? window.nshTicketCode.codes(found.codeFor.filter((x) => !(parsed.codes || {})[x.order])) : {};
             } catch (e) {
-              console.warn("Bulk waves: code guess skipped", e);
+              console.warn("Wave Creation: code guess skipped", e);
               found.guess = {};
             }
           }
@@ -1679,7 +1679,7 @@
         e.target.textContent = "Check List";
         if (!found || !already) {
           box.innerHTML = '<p class="nsh-wave-warn">Couldn\'t look the orders up in NetSuite. Refresh the page and try again.</p>';
-          alert("Bulk waves: couldn't look the orders up in NetSuite. Refresh the page and try again.");
+          alert("Wave Creation: couldn't look the orders up in NetSuite. Refresh the page and try again.");
           return;
         }
         const tn = found.tn;
@@ -1930,7 +1930,7 @@
     panelMode = "running";
     fill(
       panel,
-      "Bulk Waves: Running",
+      "Wave Creation: Running",
       "<p>" + doneCount(job) + " of " + job.items.length + " done." + (workingHere() ? "" : " Another tab is working on it.") + "</p>" +
         '<div class="nsh-wave-actions">' +
         (workingHere() ? "" : '<button type="button" class="nsh-primary" id="nsh-wave-join">Help With This Run</button>') +
@@ -2180,7 +2180,7 @@
     const key = orders.join(",") + "|" + JSON.stringify(dels) + "|" + JSON.stringify(codes);
     if (ticketCache && ticketCache.key === key) return ticketCache;
     if (!window.__nshTickets) {
-      alert("Bulk waves: the ticket printer didn't load. Reload the extension and refresh this page.");
+      alert("Wave Creation: the ticket printer didn't load. Reload the extension and refresh this page.");
       return null;
     }
     if (btn) btn.disabled = true;
@@ -2191,11 +2191,11 @@
       if (!res.bytes) throw new Error(res.failed.map((f) => f.order + ": " + f.error).join("; ") || "no tickets");
       const url = URL.createObjectURL(new Blob([res.bytes], { type: "application/pdf" }));
       ticketCache = { key, bytes: res.bytes, url, done: res.done, failed: res.failed };
-      if (res.failed.length) alert("Bulk waves: these tickets couldn't be fetched (the rest are in the PDF):\n\n" + res.failed.map((f) => f.order + ": " + f.error).join("\n"));
+      if (res.failed.length) alert("Wave Creation: these tickets couldn't be fetched (the rest are in the PDF):\n\n" + res.failed.map((f) => f.order + ": " + f.error).join("\n"));
       return ticketCache;
     } catch (err) {
       if (status) status.textContent = "Couldn't get the picking tickets: " + err.message;
-      alert("Bulk waves: couldn't get the picking tickets.\n\n" + err.message);
+      alert("Wave Creation: couldn't get the picking tickets.\n\n" + err.message);
       return null;
     } finally {
       if (btn) btn.disabled = false;
@@ -2249,7 +2249,7 @@
         await finish("done");
       } else {
         if (status) status.textContent = "Couldn't send to AutoPrint: " + res.error;
-        alert("Bulk waves: couldn't send the tickets to AutoPrint.\n\n" + res.error + "\n\nCheck the printer before sending again: some may have printed. Or use Print Tickets.");
+        alert("Wave Creation: couldn't send the tickets to AutoPrint.\n\n" + res.error + "\n\nCheck the printer before sending again: some may have printed. Or use Print Tickets.");
         await finish("failed");
       }
     } finally {
@@ -2285,7 +2285,7 @@
     const problems = job.items.filter((x) => x.state === "skipped" || x.state === "error" || x.note === "Out of order").length;
     fill(
       panel,
-      "Bulk Waves: " + (job.dry ? "Dry Run " : "") + (job.stopped ? "Stopped" : "Done"),
+      "Wave Creation: " + (job.dry ? "Dry Run " : "") + (job.stopped ? "Stopped" : "Done"),
       (job.stopped && job.stopReason ? '<p class="nsh-wave-warn">' + esc(job.stopReason) + "</p>" : "") +
       "<p>" + doneCount(job) + " of " + job.items.length + " waves created" + (job.created ? " " + stamp(job.created) : "") + "." +
       (problems ? ' <span class="nsh-wave-warn">' + problems + " to check (red).</span>" : "") +
@@ -2341,7 +2341,7 @@
     const status = panel.querySelector("#nsh-wave-print-status");
     const ticketBtn = (id, fn) => {
       const b = panel.querySelector(id);
-      if (b) b.onclick = () => (ticketOrders.length ? fn(b) : alert("Bulk waves: tick at least one ticket under Print."));
+      if (b) b.onclick = () => (ticketOrders.length ? fn(b) : alert("Wave Creation: tick at least one ticket under Print."));
     };
     // Tickets sent automatically already (4/12/2026: they printed twice when the button was
     // pressed while the automatic send was still building): ask before sending them again.

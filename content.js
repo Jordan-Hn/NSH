@@ -220,10 +220,10 @@
     { key: "online", name: "Online Orders", what: "Non-Shopify online orders, with stock and checks", url: "/app/common/search/searchresults.nl?searchid=146261&whence=" },
     // Helper menu only unless ticked for the Home box in Settings (7/12/2026).
     { key: "picking", name: "Pending Picking", what: "Waved, not finished being picked", url: "/app/common/search/searchresults.nl?searchid=146970&whence=&nshpage=picking", home: false },
-    { key: "bulkWaves", name: "Bulk Waves", what: "Paste TOs/SOs, make a wave each, in list order", url: "/app/accounting/wms/orderrelease/searchform/searchorders.nl" },
-    { key: "bulkPrint", name: "Bulk Print Picking Tickets", what: "Paste TOs/SOs, one stamped PDF in list order", url: "/app/accounting/print/printform.nl?trantype=salesord&printtype=pickingticket&method=print&title=Picking+Tickets" },
+    { key: "bulkWaves", name: "Wave Creation", what: "Make waves for one or more orders", url: "/app/accounting/wms/orderrelease/searchform/searchorders.nl" },
+    { key: "bulkPrint", name: "Ticket Printing", what: "Print stamped picking tickets", url: "/app/accounting/print/printform.nl?trantype=salesord&printtype=pickingticket&method=print&title=Picking+Tickets" },
     { key: "shipOrders", name: "Ship Orders", what: "Paste tracker rows, ship, bill and print", url: "/app/common/search/search.nl?searchtype=Transaction&Transaction_TYPE=ItemShip#nsh-ship-panel" },
-    { key: "bulkOpen", name: "Bulk Open", what: "Paste numbers, open each in a new tab", url: "/app/common/search/search.nl?searchtype=Transaction&Transaction_TYPE=ItemShip#nsh-open-panel" },
+    { key: "bulkOpen", name: "Quick Open", what: "Open orders and records in new tabs", url: "/app/common/search/search.nl?searchtype=Transaction&Transaction_TYPE=ItemShip#nsh-open-panel" },
   ];
   // Order, Home box / Helper menu on or off, and links of your own come from Settings
   // (4/12/2026). Every tool shows once, new tools after the one they follow here; own links only to NetSuite pages.
