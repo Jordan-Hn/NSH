@@ -241,11 +241,11 @@
   }
   const ORDER_NO = /^(SO|TO)\d{5,}$/;
   const SEVERAL = /^(?:SO|TO)\d{5,}(?:[\s,;\/&+]+(?:SO|TO)\d{5,})+$/;
-  // Joined orders (12/12/2026): two SOs in one cell of a tracker row are shipped together. The top
-  // one gets the packages, the courier and the labels; the bottom one is just marked Shipped
+  // Joined orders (12/12/2026): two or more SOs in one cell of a tracker row are shipped together.
+  // The top one gets the packages, the courier and the labels; the others are just marked Shipped
   // (Custom) and billed. Only a cell Excel copied with a line break in it counts: separate rows,
-  // or rows run together, never do. Two orders typed on one line, three or more, or a TO in
-  // the cell are left to do by hand.
+  // or rows run together, never do. Orders typed on one line, or a TO in the cell,
+  // are left to do by hand.
   function cellsOf(line, quoted) {
     const meta = {};
     const cells = line.split("\t").map((c) => {
@@ -253,7 +253,7 @@
       const v = q ? quoted[+q[1]].value : c;
       const words = v.trim().toUpperCase().split(/\s+/).filter(Boolean);
       if (q && words.length && words.every((w) => ORDER_NO.test(w))) {
-        if (words.length === 2 && words.every((w) => /^SO/.test(w)) && words[0] !== words[1]) meta.join = { top: words[0], bottom: words[1], raw: quoted[+q[1]].raw };
+        if (words.length > 1 && words.every((w) => /^SO/.test(w)) && new Set(words).size === words.length) meta.join = { top: words[0], others: words.slice(1), raw: quoted[+q[1]].raw };
         else if (words.length > 1) meta.bad = "Several orders in one cell (" + words.join(", ") + "): do it by hand";
         return words[0];
       }
@@ -270,8 +270,9 @@
   // paste (12/12/2026). The plain text can't tell a merged row from a row left blank, so only
   // these join; typed text never does.
   const mergedPairs = new Set();
-  // Excel's HTML: rows are <tr>, a merged cell has rowspan=N on the top row. A row whose other
-  // cells span N rows is joined with the SOs in the N - 1 rows under it.
+  // Excel's HTML: rows are <tr>, a merged cell has rowspan=N on the top row. A row whose cells
+  // after the SO span N rows is joined with the SOs in the N - 1 rows under it. (Cells before it
+  // don't count: one picking date can be merged down a whole day's orders.)
   function mergedFromHtml(html) {
     if (!/<table/i.test(String(html || ""))) return null;
     const ORDER = /^(SO|TO)\d+$/;
@@ -289,7 +290,7 @@
     rows.forEach((r, i) => {
       const so = sos[i];
       if (!so) return;
-      const span = Math.max(1, ...r.filter((c) => c.text !== so).map((c) => c.span));
+      const span = Math.max(1, ...r.slice(r.findIndex((c) => c.text === so) + 1).map((c) => c.span));
       for (let k = 1; k < span && i + k < rows.length; k++) if (sos[i + k]) pairs.push(so + "|" + sos[i + k]);
     });
     return { pairs, sos: sos.filter(Boolean) };
@@ -305,6 +306,7 @@
     const rows = [];
     const seen = {};
     const quoted = [];
+    let block = null; // { top, line }: the row whose merged cells may cover the lines under it
     text = unquoteCells(String(text || ""), quoted);
     // Two rows pasted without a line break between them ("...7CTNS SO100002 CASH SALE..."):
     // split before every order number after the first, so each order keeps its own
@@ -328,22 +330,28 @@
       const soAt = up.findIndex((c) => /^(SO|TO)\d+$/.test(c));
       if (soAt < 0) return; // dates, dividers, headers
       const so = up[soAt];
-      // Joined orders as merged cells in the tracker (12/12/2026): the line right under a row has
-      // only an SO, in the same column, and every other cell blank (Excel copies a merged cell's
+      // Joined orders as merged cells in the tracker (12/12/2026): each line right under a row that
+      // has only an SO, in the same column, and every other cell blank (Excel copies a merged cell's
       // value into its top row only). Same customer in NetSuite is still checked (pairJoined).
-      const prev = rows[rows.length - 1];
-      if (!meta && prev && mergedPairs.has(prev.so + "|" + so) && prev.line === lineNo - 1 && cells.length > 2 && cells.length === prev.cells.length && /^SO/.test(so) && !prev.isTO &&
-          !prev.joinedWith && !prev.joinedTo && !prev.badJoin && prev.so !== so && up.every((c, i) => i === soAt || !c || /^(YES|NO)$/.test(c) || /^\d{1,2}\/\d{1,2}\/\d{2,4}$/.test(c)) &&
-          prev.cells.map((c) => c.trim().toUpperCase()).indexOf(prev.so) === soAt) {
-        // Unjoined on the Check List: two separate orders (the bottom one has no packages yet).
-        if (unjoined.has(prev.so + "|" + so)) {
-          prev.unjoinPair = prev.so + "|" + so;
-        } else {
-        prev.joinedWith = so;
-        // Its own DISPATCH or SHIP DATE cell may not be merged (12/12/2026): those are allowed, and its NO becomes YES once done.
-        rows.push(Object.assign({}, prev, { line: lineNo, raw: line, cells, so, joinedWith: undefined, joinedTo: prev.so, ownLine: true, ctn: 0, plt: 0, qtyText: "", connote: "", connoteAt: -1, dispatchedAt: up.findIndex((c, i) => i > soAt && (c === "NO" || c === "YES")), dupe: !!seen[so] }));
-        seen[so] = true;
-        return;
+      const top = block && block.top;
+      const pair = top && top.so + "|" + so;
+      const inBlock = !meta && !!top && mergedPairs.has(pair) && block.line === lineNo - 1;
+      let apart = ""; // in the merged cells, but unjoined on the Check List: a separate order
+      if (inBlock) {
+        block.line = lineNo;
+        const blank = cells.length > 2 && cells.length === top.cells.length && /^SO/.test(so) && !top.isTO && top.so !== so &&
+          up.every((c, i) => i === soAt || !c || /^(YES|NO)$/.test(c) || /^\d{1,2}\/\d{1,2}\/\d{2,4}$/.test(c)) &&
+          top.cells.map((c) => c.trim().toUpperCase()).indexOf(top.so) === soAt;
+        if (blank && !unjoined.has(pair)) {
+          top.joinedWith = (top.joinedWith || []).concat(so);
+          // Its own DISPATCH or SHIP DATE cell may not be merged (12/12/2026): those are allowed, and its NO becomes YES once done.
+          rows.push(Object.assign({}, top, { line: lineNo, raw: line, cells, so, joinedWith: undefined, unjoinPairs: undefined, joinedTo: top.so, ownLine: true, ctn: 0, plt: 0, qtyText: "", connote: "", connoteAt: -1, dispatchedAt: up.findIndex((c, i) => i > soAt && (c === "NO" || c === "YES")), dupe: !!seen[so] }));
+          seen[so] = true;
+          return;
+        }
+        if (blank) {
+          apart = pair;
+          top.unjoinPairs = (top.unjoinPairs || []).concat(pair);
         }
       }
       // Store orders (TOs, Retail tracker: DATE, PO, TO, WAVE, STORE, STATE, CONNOTE #,
@@ -419,17 +427,22 @@
         // Copy Rows gives the cell back as it was copied, both orders in it.
         row.cells = cells.slice();
         row.cells[soAt] = meta.join.raw;
-        const b = meta.join.bottom;
-        const off = unjoined.has(so + "|" + b);
-        if (off) row.unjoinPair = so + "|" + b;
-        else row.joinedWith = b;
         rows.push(row);
-        // Unjoined: the bottom order shares the top one's line, so it has no packages and no line of its own.
-        if (off) rows.push(Object.assign({}, row, { so: b, unjoinPair: undefined, sharedLine: true, ctn: 0, plt: 0, qtyText: "", connote: "", connoteAt: -1, dispatchedAt: -1, dupe: !!seen[b] }));
-        else rows.push(Object.assign({}, row, { so: b, joinedWith: undefined, joinedTo: so, ctn: 0, plt: 0, qtyText: "", connote: "", connoteAt: -1, dispatchedAt: -1, dupe: !!seen[b] }));
-        seen[b] = true;
+        meta.join.others.forEach((b) => {
+          const off = unjoined.has(so + "|" + b);
+          if (off) row.unjoinPairs = (row.unjoinPairs || []).concat(so + "|" + b);
+          else row.joinedWith = (row.joinedWith || []).concat(b);
+          // Unjoined: the order shares the top one's line, so it has no packages and no line of its own.
+          const own = { so: b, joinedWith: undefined, unjoinPairs: off ? [so + "|" + b] : undefined, ctn: 0, plt: 0, qtyText: "", connote: "", connoteAt: -1, dispatchedAt: -1, dupe: !!seen[b] };
+          rows.push(Object.assign({}, row, own, off ? { sharedLine: true } : { joinedTo: so }));
+          seen[b] = true;
+        });
+        block = null;
         return;
       }
+      if (apart) row.unjoinPairs = [apart];
+      // An order taken out of a merged block doesn't end it: the ones under it are still joined.
+      if (!inBlock || !unjoined.has(pair)) block = row.badJoin ? null : { top: row, line: lineNo };
       rows.push(row);
     });
     return rows;
@@ -458,8 +471,8 @@
       const digits = String(so).replace(/^\D+/, "");
       return n === "all" ? digits : digits.slice(-Math.min(9, Math.max(1, Number(n) || 4)));
     };
-    // Joined orders: both numbers on the one sleeve, the top order first (12/12/2026).
-    const last4 = lastOf(row.so) + (row.joinedWith ? " + " + lastOf(row.joinedWith) : "");
+    // Joined orders: every number on the one sleeve, the top order first (12/12/2026).
+    const last4 = [row.so].concat(row.joinedWith || []).map(lastOf).join(" + ");
     let code = "";
     if (row.courier === "CHILL") code = last4 + " " + (row.state === "ACT" ? "NSW" : row.state);
     else if (row.courier === "STE" || row.courier === "STP") code = last4 + " ST";
@@ -766,7 +779,7 @@
       p.isTO = !!row.isTO;
       paperFor(p, rec);
       p.listAfter = /^MYER/i.test(rec.customer) ? "Myer ASN" : /^COLES/i.test(rec.customer) ? "Coles portal" : "";
-      if (row.joinedWith) p.warn.push("Joined with " + row.joinedWith + ": this one gets the packages, courier and labels");
+      if (row.joinedWith) p.warn.push("Joined with " + row.joinedWith.join(", ") + ": this one gets the packages, courier and labels");
       return out("ship", "");
     });
     return pairJoined(plans, info);
@@ -780,8 +793,8 @@
     p.paper = rule ? rule.paper : "invoice";
     p.interflora = p.paper === "slip" || p.paper === "both"; // gets a packing slip after the labels
   }
-  // The bottom order of a joined pair: marked Shipped on Custom (no packages or labels), billed,
-  // and its invoice printed like any order. No sleeve: the top order's sleeve covers both.
+  // The orders joined to a top one: marked Shipped on Custom (no packages or labels), billed, and
+  // their invoices printed like any order. No sleeve: the top order's sleeve covers them all.
   function planJoined(p, rec, out, doneAs) {
     p.custom = true;
     p.method = METHOD.CUSTOM;
@@ -804,28 +817,34 @@
     p.warn.push("Joined with " + p.row.joinedTo + ": " + (f.statusRef === "shipped" ? "already Shipped, gets billed" : "just marked Shipped (Custom, no packages) and billed"));
     return out("ship", "");
   }
-  // Both orders of a joined pair ship, or neither does.
+  // Joined orders all ship, or none of them does.
   function pairJoined(plans, info) {
     plans.forEach((top) => {
       if (!top.row.joinedWith) return;
-      const bot = plans.find((x) => x.row.joinedTo === top.row.so && x.row.so === top.row.joinedWith);
-      if (!bot) return;
-      const a = info[top.row.so];
-      const b = info[bot.row.so];
+      const others = top.row.joinedWith.map((so) => plans.find((x) => x.row.joinedTo === top.row.so && x.row.so === so)).filter(Boolean);
+      if (!others.length) return;
+      const all = [top].concat(others);
+      const byHand = all.length > 2 ? "do them all by hand" : "do both by hand";
       const stop = (x, why) => {
         x.warn = [];
         Object.assign(x, { action: "flag", why });
       };
-      if (a && b && String(a.customerId) !== String(b.customerId)) {
-        stop(top, "Joined with " + bot.row.so + ", which is a different customer in NetSuite: do it by hand");
-        stop(bot, "Joined with " + top.row.so + ", which is a different customer in NetSuite: do it by hand");
+      const stopRest = (x, why) => all.forEach((y) => y !== x && y.action === "ship" && stop(y, "Joined with " + x.row.so + ", " + why));
+      const a = info[top.row.so];
+      const odd = others.filter((x) => a && info[x.row.so] && String(info[x.row.so].customerId) !== String(a.customerId));
+      if (odd.length) {
+        all.forEach((x) => {
+          const names = (odd.includes(x) ? [top] : odd).map((y) => y.row.so);
+          stop(x, "Joined with " + names.join(", ") + (names.length > 1 ? ", which are" : ", which is") + " a different customer in NetSuite: do it by hand");
+        });
         return;
       }
       const waiting = (x) => x.action === "skip" && !x.done;
-      if (top.action === "flag" && bot.action === "ship") stop(bot, "Joined with " + top.row.so + ", which needs a look: do both by hand");
-      else if (bot.action === "flag" && top.action === "ship") stop(top, "Joined with " + bot.row.so + ", which needs a look (" + bot.why + "): do both by hand");
-      else if (waiting(top) && bot.action === "ship") Object.assign(bot, { action: "skip", why: "Joined with " + top.row.so + ", which isn't ready (" + top.why + ")", warn: [] });
-      else if (waiting(bot) && top.action === "ship") stop(top, "Joined with " + bot.row.so + ", which isn't ready (" + bot.why + ")");
+      const bad = all.find((x) => x.action === "flag");
+      const late = others.find(waiting);
+      if (bad) stopRest(bad, "which needs a look (" + bad.why + "): " + byHand);
+      else if (waiting(top)) others.forEach((x) => x.action === "ship" && Object.assign(x, { action: "skip", why: "Joined with " + top.row.so + ", which isn't ready (" + top.why + ")", warn: [] }));
+      else if (late) stopRest(late, "which isn't ready (" + late.why + ")");
     });
     return plans;
   }
@@ -1855,7 +1874,7 @@
     const ifId = p.iff.id;
     const ifUrl = "/app/accounting/transactions/itemship.nl?id=" + ifId;
     if (p.push) return pushOrder(p, dry, say, slot);
-    // Bottom order of a joined pair: Shipped on Custom, then billed like any order.
+    // Joined to a top order: Shipped on Custom, then billed like any order.
     if (p.custom) {
       const r = d.shipped ? "done" : await shipAsCustom(p.iff, dry, say, slot);
       if (dry) {
@@ -2562,6 +2581,7 @@
     if (!job) return false;
     const plans = restoreJob(job);
     (job.merged || []).forEach((k) => mergedPairs.add(k));
+    (job.unjoined || []).forEach((k) => unjoined.add(k));
     const work = plans.filter((p) => p.action === "ship");
     const done = work.filter((p) => p.result === "done").length;
     showFinished(plans, work, job.text, job.dry, true, (job.dry ? "Restored Dry Run" : "Restored Job: " + done + " of " + work.length + " done"));
@@ -2661,8 +2681,9 @@
   // No courier pasted: the one Bulk Waves, Bulk Print and the tracker rows would pick
   // (ticketcode.js, 9/12/2026). Kept per order, so checking the list again never changes it.
   const courierPicks = {};
-  // Joined pairs split up on the Check List ("top|bottom"), for as long as the page is open (12/12/2026).
+  // Joined orders split up on the Check List ("top|other"), kept with the saved job (12/12/2026).
   const unjoined = new Set();
+  const joinPairs = (row) => (row.joinedWith ? row.joinedWith.map((so) => row.so + "|" + so) : [row.joinedTo + "|" + row.so]);
   function pickCouriers(plans) {
     const ask = plans.filter((p) => courierPicks[p.row.so] === undefined);
     if (ask.length) {
@@ -2877,11 +2898,12 @@
               : p.done
               ? "Already done"
               : esc(p.action === "ship" ? ((p.picked ? ["No courier pasted, check the method"] : []).concat(p.warn).join("; ") || "Ready") : (p.action === "flag" ? "Not shipped: " : "Skipped: ") + p.why)) + "</span>" +
-            // Unjoin, in case two orders were joined by mistake; Join again puts them back.
+            // Unjoin, in case orders were joined by mistake; Join again puts them back. On the top
+            // order it's for all of them, on the others just that one.
             (p.row.joinedWith || p.row.joinedTo
-              ? ' <a href="#" class="nsh-ship-unjoin" data-pair="' + esc(p.row.joinedWith ? p.row.so + "|" + p.row.joinedWith : p.row.joinedTo + "|" + p.row.so) + '">Unjoin</a>'
-              : p.row.unjoinPair
-              ? ' <a href="#" class="nsh-ship-unjoin" data-join="1" data-pair="' + esc(p.row.unjoinPair) + '">Join again</a>'
+              ? ' <a href="#" class="nsh-ship-unjoin" data-pair="' + esc(joinPairs(p.row).join(",")) + '">' + (p.row.joinedWith && p.row.joinedWith.length > 1 ? "Unjoin all" : "Unjoin") + "</a>"
+              : p.row.unjoinPairs
+              ? ' <a href="#" class="nsh-ship-unjoin" data-join="1" data-pair="' + esc(p.row.unjoinPairs.join(",")) + '">Join again</a>'
               : "") +
             // Already shipped by someone (or a run that stopped early): their labels may not be out.
             (p.action === "ship" && p.skipLabels
@@ -2996,8 +3018,7 @@
     pkgEnter = editPkgs;
     box.querySelectorAll(".nsh-ship-unjoin").forEach((a) => (a.onclick = (e) => {
       e.preventDefault();
-      if (a.dataset.join) unjoined.delete(a.dataset.pair);
-      else unjoined.add(a.dataset.pair);
+      a.dataset.pair.split(",").forEach((k) => (a.dataset.join ? unjoined.delete(k) : unjoined.add(k)));
       const tr = a.closest("tr");
       recheck(plans[+tr.dataset.i], tr);
     }));
@@ -3051,14 +3072,15 @@
     // Joined orders are ticked and unticked together.
     picks.forEach((cb) => {
       const p = plans[+cb.closest("tr").dataset.i];
-      const other = p.row.joinedWith || p.row.joinedTo;
-      if (!other) return;
+      const topOf = (x) => x.row.joinedTo || (x.row.joinedWith ? x.row.so : "");
+      const group = topOf(p);
+      if (!group) return;
       cb.addEventListener("change", () => {
-        const o = picks.find((x) => x !== cb && x.closest("tr").dataset.so === other);
-        if (o && o.checked !== cb.checked) {
+        picks.forEach((o) => {
+          if (o.checked === cb.checked || topOf(plans[+o.closest("tr").dataset.i]) !== group) return;
           o.checked = cb.checked;
           o.dispatchEvent(new Event("change"));
-        }
+        });
       });
     });
     if (shipAll)
@@ -3165,7 +3187,7 @@
           delete q.prints;
           return q;
         });
-        localStorage.setItem(JOB_KEY, JSON.stringify({ saved: Date.now(), text, dry, plans: slim, merged: [...mergedPairs] }));
+        localStorage.setItem(JOB_KEY, JSON.stringify({ saved: Date.now(), text, dry, plans: slim, merged: [...mergedPairs], unjoined: [...unjoined] }));
       } catch (e) {}
     };
     if (now) {
@@ -3491,7 +3513,7 @@
   // ---------- start ----------
 
   if (window.__nshShipTest) {
-    Object.assign(window.__nshShipTest, { pkgParts, pkgWrite, pkgPicker, pkgValue, unjoined, mergedPairs, mergedFromHtml, useMergeInfo, unquoteCells, pairJoined, billAndPrint, changedWords, noteHtml, shortName, fitPhone, fitLines, fitToCourier, limitsOf, courierOfMethod, parseRows, methodFor, sleeveCode, pkgFor, sameCustomer, plan, pasteBack, family, stateFromPostcode, badState, stateCodeOf, fixState, openPage, nextLoad, formReady, readFulfilment, saveFulfilment, waitConnote, runOrder, shipAsCustom, billInBackgroundTab, canFill, filledLine, planList, rightState, followState, courierBlank, useMethod, queuePrint, flushPrints, mergeForManual, restoreJob, leftToDo, chillCheck, suburbKey });
+    Object.assign(window.__nshShipTest, { joinPairs, pkgParts, pkgWrite, pkgPicker, pkgValue, unjoined, mergedPairs, mergedFromHtml, useMergeInfo, unquoteCells, pairJoined, billAndPrint, changedWords, noteHtml, shortName, fitPhone, fitLines, fitToCourier, limitsOf, courierOfMethod, parseRows, methodFor, sleeveCode, pkgFor, sameCustomer, plan, pasteBack, family, stateFromPostcode, badState, stateCodeOf, fixState, openPage, nextLoad, formReady, readFulfilment, saveFulfilment, waitConnote, runOrder, shipAsCustom, billInBackgroundTab, canFill, filledLine, planList, rightState, followState, courierBlank, useMethod, queuePrint, flushPrints, mergeForManual, restoreJob, leftToDo, chillCheck, suburbKey });
     return;
   }
   // For checking the suburb/postcode rules against the live Chill list (read-only).
