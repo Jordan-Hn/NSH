@@ -404,12 +404,11 @@ function buildPage() {
     const tick = (cls, i, on) => `<td><input type="checkbox" class="${cls}" data-i="${i}"${on ? " checked" : ""}></td>`;
     t.innerHTML =
       LIST_PAGES.map(([key, name, id]) => {
-        const i = S.shortcuts.findIndex((r) => r.key === key && r.url === undefined);
-        const r = S.shortcuts[i];
+        const r = S.shortcuts.find((x) => x.key === key && x.url === undefined) || {};
         const off = S.tools[key] === false;
         return (
           `<tr><td class="sc-tool">${esc(name)}${off ? " <small>(tool turned off below)</small>" : ""}</td><td>${id || "<small>None</small>"}</td><td><small>Built in</small></td>` +
-          tick("lp-home", i, r.home !== false) + tick("lp-menu", i, r.menu !== false) + `<td class="act"></td></tr>`
+          tick("lp-home", key, r.home !== false) + tick("lp-menu", key, r.menu !== false) + `<td class="act"></td></tr>`
         );
       }).join("") +
       S.searchPages
@@ -422,8 +421,10 @@ function buildPage() {
           `<td class="act"><button type="button" data-i="${i}" class="sp-del icon" title="Remove this search">&#x2715;</button></td></tr>`
       )
       .join("");
-    t.querySelectorAll(".lp-home").forEach((c) => (c.onchange = () => ((S.shortcuts[c.dataset.i].home = c.checked), save())));
-    t.querySelectorAll(".lp-menu").forEach((c) => (c.onchange = () => ((S.shortcuts[c.dataset.i].menu = c.checked), save())));
+    // Found by name when ticked: moving or removing a shortcut changes the list's order.
+    const listEntry = (key) => (S.shortcuts = shortcutList()).find((x) => x.key === key && x.url === undefined);
+    t.querySelectorAll(".lp-home").forEach((c) => (c.onchange = () => ((listEntry(c.dataset.i).home = c.checked), save())));
+    t.querySelectorAll(".lp-menu").forEach((c) => (c.onchange = () => ((listEntry(c.dataset.i).menu = c.checked), save())));
     t.querySelectorAll(".sp-home").forEach((c) => (c.onchange = () => ((S.searchPages[c.dataset.i].home = c.checked), save())));
     t.querySelectorAll(".sp-menu").forEach((c) => (c.onchange = () => ((S.searchPages[c.dataset.i].menu = c.checked), save())));
     t.querySelectorAll(".sp-style").forEach((s) => ((s.value = S.searchPages[s.dataset.i].style || "pending"), (s.onchange = () => ((S.searchPages[s.dataset.i].style = s.value), save()))));
@@ -532,6 +533,7 @@ function buildPage() {
       if (!confirm("Put the shortcuts back to the usual list? Your own links are removed.")) return;
       S.shortcuts = null;
       drawShortcuts();
+      drawSearchPages();
       save();
     };
     $("#searchpage-add").onclick = () => {

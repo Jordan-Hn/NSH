@@ -266,6 +266,41 @@
     return { line: cells.join("\t"), meta: meta.join || meta.bad ? meta : null };
   }
 
+  // Pairs whose tracker cells are really merged ("top|bottom"), read from Excel's own copy of the
+  // paste (12/12/2026). The plain text can't tell a merged row from a row left blank, so only
+  // these join; typed text never does.
+  const mergedPairs = new Set();
+  // Excel's HTML: rows are <tr>, a merged cell has rowspan=N on the top row. A row whose other
+  // cells span N rows is joined with the SOs in the N - 1 rows under it.
+  function mergedFromHtml(html) {
+    if (!/<table/i.test(String(html || ""))) return null;
+    const ORDER = /^(SO|TO)\d+$/;
+    const rows = String(html).split(/<tr[\s>]/i).slice(1).map((tr) =>
+      tr.split(/<t[dh](?=[\s>])/i).slice(1).map((cell) => {
+        const end = cell.indexOf(">");
+        const attrs = cell.slice(0, end);
+        const text = cell.slice(end + 1).replace(/<\/t[dh]>[\s\S]*$/i, "").replace(/<[^>]*>/g, " ").replace(/&nbsp;|&#160;/gi, " ").replace(/\s+/g, " ").trim().toUpperCase();
+        return { text, span: Number((attrs.match(/rowspan\s*=\s*["']?(\d+)/i) || [])[1]) || 1 };
+      })
+    );
+    const soOf = (r) => { const c = r.find((x) => ORDER.test(x.text)); return c ? c.text : ""; };
+    const sos = rows.map(soOf);
+    const pairs = [];
+    rows.forEach((r, i) => {
+      const so = sos[i];
+      if (!so) return;
+      const span = Math.max(1, ...r.filter((c) => c.text !== so).map((c) => c.span));
+      for (let k = 1; k < span && i + k < rows.length; k++) if (sos[i + k]) pairs.push(so + "|" + sos[i + k]);
+    });
+    return { pairs, sos: sos.filter(Boolean) };
+  }
+  function useMergeInfo(html) {
+    const m = mergedFromHtml(html);
+    if (!m) return;
+    [...mergedPairs].forEach((k) => k.split("|").some((so) => m.sos.includes(so)) && mergedPairs.delete(k));
+    m.pairs.forEach((k) => mergedPairs.add(k));
+  }
+
   function parseRows(text) {
     const rows = [];
     const seen = {};
@@ -297,13 +332,19 @@
       // only an SO, in the same column, and every other cell blank (Excel copies a merged cell's
       // value into its top row only). Same customer in NetSuite is still checked (pairJoined).
       const prev = rows[rows.length - 1];
-      if (!meta && prev && prev.line === lineNo - 1 && cells.length > 2 && cells.length === prev.cells.length && /^SO/.test(so) && !prev.isTO &&
-          !prev.joinedWith && !prev.joinedTo && !prev.badJoin && prev.so !== so && up.every((c, i) => i === soAt || !c) &&
+      if (!meta && prev && mergedPairs.has(prev.so + "|" + so) && prev.line === lineNo - 1 && cells.length > 2 && cells.length === prev.cells.length && /^SO/.test(so) && !prev.isTO &&
+          !prev.joinedWith && !prev.joinedTo && !prev.badJoin && prev.so !== so && up.every((c, i) => i === soAt || !c || /^(YES|NO)$/.test(c) || /^\d{1,2}\/\d{1,2}\/\d{2,4}$/.test(c)) &&
           prev.cells.map((c) => c.trim().toUpperCase()).indexOf(prev.so) === soAt) {
+        // Unjoined on the Check List: two separate orders (the bottom one has no packages yet).
+        if (unjoined.has(prev.so + "|" + so)) {
+          prev.unjoinPair = prev.so + "|" + so;
+        } else {
         prev.joinedWith = so;
-        rows.push(Object.assign({}, prev, { line: lineNo, raw: line, cells, so, joinedWith: undefined, joinedTo: prev.so, ownLine: true, ctn: 0, plt: 0, qtyText: "", connote: "", connoteAt: -1, dispatchedAt: -1, dupe: !!seen[so] }));
+        // Its own DISPATCH or SHIP DATE cell may not be merged (12/12/2026): those are allowed, and its NO becomes YES once done.
+        rows.push(Object.assign({}, prev, { line: lineNo, raw: line, cells, so, joinedWith: undefined, joinedTo: prev.so, ownLine: true, ctn: 0, plt: 0, qtyText: "", connote: "", connoteAt: -1, dispatchedAt: up.findIndex((c, i) => i > soAt && (c === "NO" || c === "YES")), dupe: !!seen[so] }));
         seen[so] = true;
         return;
+        }
       }
       // Store orders (TOs, Retail tracker: DATE, PO, TO, WAVE, STORE, STATE, CONNOTE #,
       // PLT/CTN, DELIVERY, SHIP DATE, COLLECTION, DISPATCH): shipped like a sales order,
@@ -378,10 +419,14 @@
         // Copy Rows gives the cell back as it was copied, both orders in it.
         row.cells = cells.slice();
         row.cells[soAt] = meta.join.raw;
-        row.joinedWith = meta.join.bottom;
-        rows.push(row);
         const b = meta.join.bottom;
-        rows.push(Object.assign({}, row, { so: b, joinedWith: undefined, joinedTo: so, ctn: 0, plt: 0, qtyText: "", connote: "", connoteAt: -1, dispatchedAt: -1, dupe: !!seen[b] }));
+        const off = unjoined.has(so + "|" + b);
+        if (off) row.unjoinPair = so + "|" + b;
+        else row.joinedWith = b;
+        rows.push(row);
+        // Unjoined: the bottom order shares the top one's line, so it has no packages and no line of its own.
+        if (off) rows.push(Object.assign({}, row, { so: b, unjoinPair: undefined, sharedLine: true, ctn: 0, plt: 0, qtyText: "", connote: "", connoteAt: -1, dispatchedAt: -1, dupe: !!seen[b] }));
+        else rows.push(Object.assign({}, row, { so: b, joinedWith: undefined, joinedTo: so, ctn: 0, plt: 0, qtyText: "", connote: "", connoteAt: -1, dispatchedAt: -1, dupe: !!seen[b] }));
         seen[b] = true;
         return;
       }
@@ -2382,7 +2427,13 @@
   function pasteBack(plans) {
     return plans
       .map((p) => {
-        if (p.row.joinedTo) return p.row.ownLine ? p.row.cells.join("\t") : null; // a joined cell's row is the top order's; a merged row comes back as pasted
+        if (p.row.sharedLine) return null;
+        if (p.row.joinedTo && !p.row.ownLine) return null; // a joined cell's row is the top order's
+        if (p.row.ownLine) {
+          const own = p.row.cells.slice(); // a merged row comes back as pasted, DISPATCH YES once done
+          if (p.result === "done" && p.row.dispatchedAt >= 0) own[p.row.dispatchedAt] = "YES";
+          return own.join("\t");
+        }
         const cells = p.row.cells.slice();
         if (p.result === "done" && p.connote && p.row.connoteAt >= 0) {
           cells[p.row.connoteAt] = p.connote;
@@ -2484,6 +2535,14 @@
     );
     const ta = panel.querySelector("#nsh-ship-input");
     if (text) ta.value = text;
+    // Which cells are merged comes with Excel's copy; the plain text is pasted as usual.
+    ta.addEventListener("paste", (e) => {
+      try {
+        useMergeInfo(e.clipboardData && e.clipboardData.getData("text/html"));
+      } catch (err) {
+        console.warn("[NetSuite Helper] merged cells not read", err);
+      }
+    });
     const restore = panel.querySelector("#nsh-ship-restore");
     panel.querySelector("#nsh-ship-check").onclick = () => {
       // A new list replaces the old job: stop offering to restore it (24/11/2026).
@@ -2502,6 +2561,7 @@
     const job = loadJob();
     if (!job) return false;
     const plans = restoreJob(job);
+    (job.merged || []).forEach((k) => mergedPairs.add(k));
     const work = plans.filter((p) => p.action === "ship");
     const done = work.filter((p) => p.result === "done").length;
     showFinished(plans, work, job.text, job.dry, true, (job.dry ? "Restored Dry Run" : "Restored Job: " + done + " of " + work.length + " done"));
@@ -2593,7 +2653,7 @@
   // Enter) adds them to the pasted line and checks the list again, so every usual check still
   // runs. No button and no example text in the box since 11/12/2026: the grey 3CTNS read as filled in.
   const PKG_RE = /^(\d+)(CTNS?|CARTONS?|PLTS?|PALLETS?)(?:\+?(\d+)(CTNS?|CARTONS?|PLTS?|PALLETS?))?$/;
-  const canFill = (p) => !p.row.isTO && !p.row.dupe && !p.row.joinedWith && !p.row.joinedTo && p.rec && !p.done && (p.why === "No PLT/CTN (not picked yet)" || p.why === "Courier not recognised");
+  const canFill = (p) => !p.row.isTO && !p.row.dupe && !p.row.sharedLine && !p.row.joinedWith && !p.row.joinedTo && p.rec && !p.done && (p.why === "No PLT/CTN (not picked yet)" || p.why === "Courier not recognised");
   const badCourier = (p) => p.action === "flag" && /on a pallet|^Myer should/.test(p.why);
   const courierOnly = (p) => p.why === "Courier not recognised";
   // The first code of each Couriers row (CHILL, STE, STP, FW, PICKUP, ...).
@@ -2601,6 +2661,8 @@
   // No courier pasted: the one Bulk Waves, Bulk Print and the tracker rows would pick
   // (ticketcode.js, 9/12/2026). Kept per order, so checking the list again never changes it.
   const courierPicks = {};
+  // Joined pairs split up on the Check List ("top|bottom"), for as long as the page is open (12/12/2026).
+  const unjoined = new Set();
   function pickCouriers(plans) {
     const ask = plans.filter((p) => courierPicks[p.row.so] === undefined);
     if (ask.length) {
@@ -2787,12 +2849,18 @@
             (p.action === "ship" ? '<input type="checkbox" class="nsh-ship-pick" checked aria-label="Ship ' + esc(p.row.so) + '">' : "") +
             "</td><td>" + orderLink(p) + (p.done && p.done.iff ? ' <a href="/app/accounting/transactions/itemship.nl?id=' + esc(p.done.iff.id) + '" target="_blank">' + esc(p.done.iff.tranid) + "</a>" : "") + "</td><td>" + esc(p.row.customer) +
             "</td><td>" + (fills[i] ? fills[i].courier : p.done ? esc(p.done.method) : methodCell(p, i)) + (fills[i] ? "" : p.push ? "<br>Store order, no packages: marked Shipped only" : p.done ? "" : p.row.isTO ? "<br>Store order: packing slip, not billed" : p.interflora ? (p.paper === "both" ? "<br>Packing slip and invoice" : "<br>Packing slip, not invoice") : "") +
-            "</td><td>" + (fills[i] ? fills[i].pkgs : canEditPkgs(p) ? '<input type="text" class="nsh-ship-pkg-edit" data-i="' + i + '" size="7" value="' + esc(p.row.qtyText.replace(/\s+/g, "").toUpperCase()) + '" aria-label="Packages for ' + esc(p.row.so) + '">' : esc(pkgText(p.row))) + '</td><td class="nsh-ship-sleeve">' + esc(p.action === "ship" || p.done ? p.code : "") + "</td>" + doneCells(p) + '<td><span class="nsh-ship-status">' +
+            "</td><td>" + (fills[i] ? fills[i].pkgs : canEditPkgs(p) && text.indexOf(p.row.raw) >= 0 ? '<input type="text" class="nsh-ship-pkg-edit" data-i="' + i + '" size="7" value="' + esc(p.row.qtyText.replace(/\s+/g, "").toUpperCase()) + '" aria-label="Packages for ' + esc(p.row.so) + '">' : esc(pkgText(p.row))) + '</td><td class="nsh-ship-sleeve">' + esc(p.action === "ship" || p.done ? p.code : "") + "</td>" + doneCells(p) + '<td><span class="nsh-ship-status">' +
             (fills[i]
               ? esc(p.why === "Courier not recognised" ? "Pick the courier" : "No PLT/CTN: type the packages, e.g. 3CTNS") + "</span><span>"
               : p.done
               ? "Already done"
               : esc(p.action === "ship" ? ((p.picked ? ["No courier pasted, check the method"] : []).concat(p.warn).join("; ") || "Ready") : (p.action === "flag" ? "Not shipped: " : "Skipped: ") + p.why)) + "</span>" +
+            // Unjoin, in case two orders were joined by mistake; Join again puts them back.
+            (p.row.joinedWith || p.row.joinedTo
+              ? ' <a href="#" class="nsh-ship-unjoin" data-pair="' + esc(p.row.joinedWith ? p.row.so + "|" + p.row.joinedWith : p.row.joinedTo + "|" + p.row.so) + '">Unjoin</a>'
+              : p.row.unjoinPair
+              ? ' <a href="#" class="nsh-ship-unjoin" data-join="1" data-pair="' + esc(p.row.unjoinPair) + '">Join again</a>'
+              : "") +
             // Already shipped by someone (or a run that stopped early): their labels may not be out.
             (p.action === "ship" && p.skipLabels
               ? '<br><label class="nsh-ship-labels"><input type="checkbox" data-order="' + esc(p.row.so) + '"> Print labels too (they didn\'t print)</label>'
@@ -2900,6 +2968,13 @@
     };
     fillEnter = useFill;
     pkgEnter = editPkgs;
+    box.querySelectorAll(".nsh-ship-unjoin").forEach((a) => (a.onclick = (e) => {
+      e.preventDefault();
+      if (a.dataset.join) unjoined.delete(a.dataset.pair);
+      else unjoined.add(a.dataset.pair);
+      const tr = a.closest("tr");
+      recheck(plans[+tr.dataset.i], tr);
+    }));
     box.querySelectorAll(".nsh-ship-pkg-edit").forEach((el) => el.addEventListener("change", () => editPkgs(+el.dataset.i)));
     box.querySelectorAll(".nsh-ship-fill-pkg").forEach((pk) => {
       const i = +pk.dataset.i;
@@ -3053,7 +3128,7 @@
           delete q.prints;
           return q;
         });
-        localStorage.setItem(JOB_KEY, JSON.stringify({ saved: Date.now(), text, dry, plans: slim }));
+        localStorage.setItem(JOB_KEY, JSON.stringify({ saved: Date.now(), text, dry, plans: slim, merged: [...mergedPairs] }));
       } catch (e) {}
     };
     if (now) {
@@ -3312,7 +3387,7 @@
     if (out) out.value = pasteBack(plans);
     const connoteOf = (p) => (p.result === "done" && p.connote ? p.connote : p.row.connote || "");
     const copyConnotes = after.querySelector("#nsh-ship-copy-connotes");
-    const rowPlans = plans.filter((p) => !p.row.joinedTo || p.row.ownLine); // one per pasted row
+    const rowPlans = plans.filter((p) => (!p.row.joinedTo || p.row.ownLine) && !p.row.sharedLine); // one per pasted row
     if (copyConnotes) copyConnotes.onclick = (e) => copyText(rowPlans.map(connoteOf).join("\n"), e.target);
     const copyBoth = after.querySelector("#nsh-ship-copy-both");
     if (copyBoth) copyBoth.onclick = (e) => copyText(rowPlans.map((p) => p.row.so + "\t" + connoteOf(p)).join("\n"), e.target);
@@ -3379,7 +3454,7 @@
   // ---------- start ----------
 
   if (window.__nshShipTest) {
-    Object.assign(window.__nshShipTest, { unquoteCells, pairJoined, billAndPrint, changedWords, noteHtml, shortName, fitPhone, fitLines, fitToCourier, limitsOf, courierOfMethod, parseRows, methodFor, sleeveCode, pkgFor, sameCustomer, plan, pasteBack, family, stateFromPostcode, badState, stateCodeOf, fixState, openPage, nextLoad, formReady, readFulfilment, saveFulfilment, waitConnote, runOrder, shipAsCustom, billInBackgroundTab, canFill, filledLine, planList, rightState, followState, courierBlank, useMethod, queuePrint, flushPrints, mergeForManual, restoreJob, leftToDo, chillCheck, suburbKey });
+    Object.assign(window.__nshShipTest, { unjoined, mergedPairs, mergedFromHtml, useMergeInfo, unquoteCells, pairJoined, billAndPrint, changedWords, noteHtml, shortName, fitPhone, fitLines, fitToCourier, limitsOf, courierOfMethod, parseRows, methodFor, sleeveCode, pkgFor, sameCustomer, plan, pasteBack, family, stateFromPostcode, badState, stateCodeOf, fixState, openPage, nextLoad, formReady, readFulfilment, saveFulfilment, waitConnote, runOrder, shipAsCustom, billInBackgroundTab, canFill, filledLine, planList, rightState, followState, courierBlank, useMethod, queuePrint, flushPrints, mergeForManual, restoreJob, leftToDo, chillCheck, suburbKey });
     return;
   }
   // For checking the suburb/postcode rules against the live Chill list (read-only).
