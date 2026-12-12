@@ -2419,8 +2419,9 @@
   const pkgText = (row) => [row.plt ? row.plt + " PLT" : "", row.ctn ? row.ctn + " CTN" : ""].filter(Boolean).join(" + ");
 
   // Fill in the blanks (2/12/2026): a sales order pasted without its packages or courier
-  // (e.g. just SO123456) gets boxes for them on the check list. "Use These" adds them to
-  // the pasted line and checks the list again, so every usual check still runs.
+  // (e.g. just SO123456) gets boxes for them on the check list. Leaving the packages box (or
+  // Enter) adds them to the pasted line and checks the list again, so every usual check still
+  // runs. No button and no example text in the box since 11/12/2026: the grey 3CTNS read as filled in.
   const PKG_RE = /^(\d+)(CTNS?|CARTONS?|PLTS?|PALLETS?)(?:\+?(\d+)(CTNS?|CARTONS?|PLTS?|PALLETS?))?$/;
   const canFill = (p) => !p.row.isTO && !p.row.dupe && p.rec && !p.done && (p.why === "No PLT/CTN (not picked yet)" || p.why === "Courier not recognised");
   const badCourier = (p) => p.action === "flag" && /on a pallet|^Myer should/.test(p.why);
@@ -2460,7 +2461,7 @@
     const look = s >= 0 ? row.cells.slice(s + 1, NOT_COURIER.test((row.cells[s + 1] || "").trim()) && (row.cells[s + 1] || "").trim() ? s + 2 : s + 3) : row.cells.slice(so + 2);
     return look.every((c) => NOT_COURIER.test(c.trim()));
   }
-  // The row with the courier in its own (blank) cell, or added on like Use These.
+  // The row with the courier in its own (blank) cell, or added on like a filled-in row.
   function withCourier(row, code) {
     const s = stateCell(row);
     const cells = row.cells.slice();
@@ -2513,7 +2514,7 @@
       ? '<select class="nsh-ship-fill-cour" data-i="' + i + '" aria-label="Courier for ' + esc(p.row.so) + '"><option value="">Courier...</option>' +
         courierCodes().map((k) => '<option value="' + esc(k) + '"' + (k === pick ? " selected" : "") + ">" + esc(k) + "</option>").join("") + "</select>"
       : esc(p.method ? p.method.name : p.row.courier);
-    const pkgs = '<input type="text" class="nsh-ship-fill-pkg" data-i="' + i + '" size="7" placeholder="3CTNS" value="' + esc((typed && typed.pkgs) || p.row.qtyText) + '" aria-label="Packages for ' + esc(p.row.so) + '">';
+    const pkgs = '<input type="text" class="nsh-ship-fill-pkg" data-i="' + i + '" size="7" value="' + esc((typed && typed.pkgs) || p.row.qtyText) + '" aria-label="Packages for ' + esc(p.row.so) + '">';
     return { courier, pkgs };
   }
   // The pasted line with the filled-in details added: state (if missing), courier (if missing), packages.
@@ -2529,7 +2530,22 @@
     if (cells.length === 1) cells.push("");
     return cells.concat(add).join("\t");
   }
-  // Enter in a packages box = Use These. Caught on window, capture phase: in NetSuite's
+  // What's typed in the fill-in boxes right now, by order, and which box has focus (11/12/2026).
+  function liveFill(box, skip) {
+    const out = { fill: {}, focus: null };
+    if (!box || !box.querySelectorAll) return out;
+    box.querySelectorAll("tr[data-so]").forEach((tr) => {
+      const so = tr.dataset.so;
+      const pk = tr.querySelector(".nsh-ship-fill-pkg");
+      const co = tr.querySelector(".nsh-ship-fill-cour");
+      if (so === skip || (!pk && !co)) return;
+      out.fill[so] = { pkgs: pk ? pk.value : "", courier: co ? co.value : null };
+      const a = document.activeElement;
+      if (a && (a === pk || a === co)) out.focus = { so, cls: a === pk ? "nsh-ship-fill-pkg" : "nsh-ship-fill-cour", at: a === pk ? a.selectionStart : null };
+    });
+    return out;
+  }
+  // Enter in a packages box = check it straight away. Caught on window, capture phase: in NetSuite's
   // page form, Enter in a text box would submit the search (and freeze the tab).
   let fillEnter = null;
   if (window.addEventListener) ["keydown", "keypress", "keyup"].forEach((type) =>
@@ -2541,7 +2557,7 @@
       if (type === "keydown" && fillEnter) fillEnter(+t.dataset.i);
     }, true));
 
-  // kept = what was already changed on the list (Use These checks it again): the boxes filled in,
+  // kept = what was already changed on the list (checking a filled-in row again): the boxes filled in,
   // the methods picked and the orders unticked, by order number.
   let checkTurn = 0;
   async function checkList(text, kept) {
@@ -2574,6 +2590,9 @@
     const fills = plans.map((p, i) => (canFill(p) ? fillCells(p, i, kept.fill[p.row.so]) : null));
     // Connote and Invoice columns (3/12/2026), as in the finished table, when any row is already
     // done; those rows then just say "Already done".
+    // Boxes typed in while this check ran keep their text, and the box being typed in keeps focus.
+    const live = liveFill(box, kept.applied);
+    Object.assign(kept.fill, live.fill);
     const doneCols = plans.some((p) => p.done);
     const doneCells = (p) =>
       !doneCols ? "" : "<td>" + (p.done && p.done.connote ? copyable(p.done.connote) : "") + "</td><td>" + (p.done && p.done.invoice ? copyable(p.done.invoice.tranid) : "") + "</td>";
@@ -2586,13 +2605,13 @@
         .map(
           (p, i) =>
             // Ship tick box (25/11/2026): ticked to start; untick to leave an order out of this run.
-            '<tr data-i="' + i + '" class="' + (p.action === "flag" ? "nsh-wave-bad" : p.action === "skip" ? "nsh-wave-wait" : "") + '"><td>' +
+            '<tr data-i="' + i + '" data-so="' + esc(p.row.so) + '" class="' + (p.action === "flag" ? "nsh-wave-bad" : p.action === "skip" ? "nsh-wave-wait" : "") + '"><td>' +
             (p.action === "ship" ? '<input type="checkbox" class="nsh-ship-pick" checked aria-label="Ship ' + esc(p.row.so) + '">' : "") +
             "</td><td>" + orderLink(p) + (p.done && p.done.iff ? ' <a href="/app/accounting/transactions/itemship.nl?id=' + esc(p.done.iff.id) + '" target="_blank">' + esc(p.done.iff.tranid) + "</a>" : "") + "</td><td>" + esc(p.row.customer) +
             "</td><td>" + (fills[i] ? fills[i].courier : p.done ? esc(p.done.method) : methodCell(p, i)) + (fills[i] ? "" : p.push ? "<br>Store order, no packages: marked Shipped only" : p.done ? "" : p.row.isTO ? "<br>Store order: packing slip, not billed" : p.interflora ? (p.paper === "both" ? "<br>Packing slip and invoice" : "<br>Packing slip, not invoice") : "") +
             "</td><td>" + (fills[i] ? fills[i].pkgs : esc(pkgText(p.row))) + '</td><td class="nsh-ship-sleeve">' + esc(p.action === "ship" || p.done ? p.code : "") + "</td>" + doneCells(p) + '<td><span class="nsh-ship-status">' +
             (fills[i]
-              ? esc(p.why === "Courier not recognised" ? "Pick the courier" : "No PLT/CTN: fill in the packages") + "</span>" + (courierOnly(p) ? "" : ' <button type="button" class="nsh-ship-fill-go" data-i="' + i + '">Use These</button>') + '<span>'
+              ? esc(p.why === "Courier not recognised" ? "Pick the courier" : "No PLT/CTN: type the packages, e.g. 3CTNS") + "</span><span>"
               : p.done
               ? "Already done"
               : esc(p.action === "ship" ? ((p.picked ? ["No courier pasted, check the method"] : []).concat(p.warn).join("; ") || "Ready") : (p.action === "flag" ? "Not shipped: " : "Skipped: ") + p.why)) + "</span>" +
@@ -2619,10 +2638,18 @@
     if (tell.length) msgs.push("No courier pasted, so one was picked. Change it under Method if it's wrong:\n" + tell.map((p) => "  " + p.row.so + ": " + p.picked).join("\n"));
     if (msgs.length) alert("Ship orders: check your list.\n\n" + msgs.join("\n\n"));
     bindCopyables(box);
-    // Use These: the details go into the pasted line, then the list is checked again.
+    if (live.focus) {
+      const el = box.querySelector('tr[data-so="' + live.focus.so + '"] .' + live.focus.cls);
+      if (el) {
+        el.focus();
+        if (live.focus.at != null && el.setSelectionRange) el.setSelectionRange(live.focus.at, live.focus.at);
+      }
+    }
+    // The details go into the pasted line, then the list is checked again.
     const ta = getPanel().querySelector("#nsh-ship-input");
     const used = new Set();
-    const useFill = (i) => {
+    // auto = the box was left: nothing typed is fine, a typo is said on the row instead of a pop-up.
+    const useFill = (i, auto) => {
       if (used.has(i)) return;
       const p = plans[i];
       const tr = box.querySelector('tr[data-i="' + i + '"]');
@@ -2630,10 +2657,18 @@
       const courBox = tr.querySelector(".nsh-ship-fill-cour");
       const pkgs = String(pkgBox.value || "").replace(/\s+/g, "").toUpperCase();
       if (!PKG_RE.test(pkgs)) {
+        if (auto) {
+          if (pkgs) tr.querySelector(".nsh-ship-status").textContent = "Type it like 3CTNS, 1PLT or 1PLT+2CTNS";
+          return;
+        }
         alert("Ship orders: type the packages for " + p.row.so + " like the tracker, e.g. 3CTNS, 1PLT or 1PLT+2CTNS.");
         return pkgBox.focus();
       }
       if (courBox && !courBox.value) {
+        if (auto) {
+          tr.querySelector(".nsh-ship-status").textContent = "Pick the courier";
+          return;
+        }
         alert("Ship orders: pick the courier for " + p.row.so + ".");
         return courBox.focus();
       }
@@ -2649,7 +2684,7 @@
       if (at < 0) return alert("Ship orders: couldn't find " + p.row.so + " in the box. Add the details to its row and click Check List.");
       used.add(i);
       ta.value = ta.value.slice(0, at) + line + ta.value.slice(at + p.row.raw.length);
-      const keep = { fill: {}, method: {}, off: {}, told: true };
+      const keep = { fill: {}, method: {}, off: {}, told: true, applied: p.row.so };
       plans.forEach((x, n) => {
         const r = box.querySelector('tr[data-i="' + n + '"]');
         if (!r || x === p) return;
@@ -2663,12 +2698,15 @@
       tr.querySelector(".nsh-ship-status").textContent = "Checking...";
       setTimeout(() => checkList(ta.value, keep), 30); // lets "Checking..." show first
     };
-    box.querySelectorAll(".nsh-ship-fill-go").forEach((btn) => (btn.onclick = () => useFill(+btn.dataset.i)));
     fillEnter = useFill;
+    box.querySelectorAll(".nsh-ship-fill-pkg").forEach((pk) => {
+      const i = +pk.dataset.i;
+      if (!courierOnly(plans[i])) pk.addEventListener("change", () => useFill(i, true));
+    });
     // Only the courier missing (9/12/2026): choosing it is enough, there's no button.
     box.querySelectorAll(".nsh-ship-fill-cour").forEach((sel) => {
       const i = +sel.dataset.i;
-      if (!courierOnly(plans[i])) return;
+      if (!courierOnly(plans[i])) return sel.addEventListener("change", () => sel.value && useFill(i, true));
       const pkgBox = box.querySelector('.nsh-ship-fill-pkg[data-i="' + i + '"]');
       sel.addEventListener("change", () => sel.value && useFill(i));
       pkgBox.addEventListener("change", () => sel.value && useFill(i));

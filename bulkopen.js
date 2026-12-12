@@ -294,7 +294,7 @@
   // Copy Tracker Rows (2/12/2026): the same row as the order page's Copy Tracker Row button,
   // for every SO and TO in the box. SOs first, then the TOs after a blank line.
   let readyRows = null; // rows that took too long: copied on the next click
-  function copyRows(p, btn) {
+  async function copyRows(p, btn) {
     const box = p.querySelector("#nsh-open-result");
     const label = "Copy Tracker Rows";
     if (readyRows) {
@@ -323,8 +323,10 @@
       (rows && rows.count ? "<p>" + rows.count + " row" + (rows.count === 1 ? "" : "s") + " ready.</p>" : "") +
       (missing.length ? '<p class="nsh-wave-warn">Not found in NetSuite: ' + missing.map(esc).join(", ") + "</p>" : "");
     if (!rows || !rows.count) return;
-    // Browsers only allow copying shortly after a click: after a long lookup, ask for one more.
+    // Browsers only allow copying shortly after a click: after a long lookup the plugin copies
+    // them, and if it can't, one more click is needed.
     if (Date.now() - started > 4000) {
+      if (rows.copyLate && (await rows.copyLate(btn))) return;
       readyRows = rows;
       btn.textContent = "Click again to copy";
       return;

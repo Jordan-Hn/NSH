@@ -43,6 +43,8 @@
   const SAVE_STALE_MS = 180000; // saving tab silent this long = check NetSuite
   const STALE_MS = CLAIM_STALE_MS;
   const NOT_LISTED = "Not on Wave Criteria at its warehouse. Usually no stock committed yet, or it's closed.";
+  // Orders whose stock is held by Commitment Confirmed say so instead (10/12/2026).
+  const notListed = (order) => (((readJob() || {}).firm || {})[order] ? FIRM_NOTE : NOT_LISTED);
   const ACTIVE = ["claimed", "ready", "saving"];
   const FINAL = ["done", "skipped"];
   // Since 26/11/2026 the work runs in hidden frames on the Wave Criteria page (like Ship
@@ -381,6 +383,19 @@
     return !!hidden && hidden.value === value;
   }
 
+  // Warehouses Wave Criteria can search (10/12/2026: an order stocked only at Warehouses: Samples
+  // stopped a whole run, as Samples isn't in the list). null when the list can't be read.
+  function wavePlaces() {
+    try {
+      const el = document.querySelector('[name="inpt_Transaction_LOCATION"]');
+      const list = el && typeof window.getDropdown === "function" && window.getDropdown(el).valueArray;
+      return list && list.length ? new Set(list.map(String)) : null;
+    } catch (e) {
+      return null;
+    }
+  }
+  const offList = (name) => "Its stock is at " + shortPlace(name || "a warehouse") + ", which Wave Criteria doesn't have, so no wave.";
+
   function setText(name, value) {
     const el = document.querySelector('[name="' + name + '"]');
     if (!el) return false;
@@ -640,6 +655,7 @@
   // { order: { lines, qty } } for orders with stock not committed yet (left out when it's all committed).
   // Sales orders: every stock line. Transfer orders: their SHIPPING lines (where NetSuite keeps the commitment).
   // noSleeves leaves out sleeves: they're made while the order is picked, so they often can't be committed.
+  let firmColumn = true; // Commitment Confirmed column; dropped if NetSuite ever refuses it
   function commitNeeds(ids, noSleeves) {
     const out = {};
     const list = Object.keys(ids);
@@ -649,12 +665,21 @@
     const idList = list.map((o) => ids[o]);
     for (let i = 0; i < idList.length; i += 200) {
       const C = (n, j) => new window.nlobjSearchColumn(n, j);
-      searchAll(idList.slice(i, i + 200), (some) => window.nlapiSearchRecord(
+      const find = (some) => window.nlapiSearchRecord(
         "transaction",
         null,
         [["internalid", "anyof", some], "AND", ["mainline", "is", "F"], "AND", ["item.type", "anyof", ["InvtPart", "Assembly"]], "AND", ["closed", "is", "F"]],
-        [C("tranid"), C("quantity"), C("quantitycommitted"), C("quantityshiprecv"), C("transactionlinetype"), C("item"), C("type", "item")]
-      )).forEach((r) => {
+        [C("tranid"), C("quantity"), C("quantitycommitted"), C("quantityshiprecv"), C("transactionlinetype"), C("item"), C("type", "item")].concat(firmColumn ? [C("commitmentfirm")] : [])
+      );
+      searchAll(idList.slice(i, i + 200), (some) => {
+        try {
+          return find(some);
+        } catch (e) {
+          if (!firmColumn) throw e;
+          firmColumn = false;
+          return find(some);
+        }
+      }).forEach((r) => {
         const o = byId[r.getId()];
         if (!o) return;
         if (o.startsWith("TO") && r.getValue("transactionlinetype") !== "SHIPPING") return;
@@ -664,6 +689,7 @@
         const n = out[o] || (out[o] = { lines: 0, qty: 0 });
         n.lines++;
         n.qty += need;
+        if (firmColumn && r.getValue("commitmentfirm") === "T") n.firm = (n.firm || 0) + 1;
       });
     }
     return out;
@@ -884,12 +910,24 @@
     }
   }
 
+  const FIRM_NOTE = "Commitment Confirmed is ticked on the order, so it can't be committed. Ask sales to untick it.";
+
   // Commits the orders together, any left over one at a time, then checks NetSuite again (the commit can take a moment).
   // loc = { order: { id } }, the warehouse each one is waved at: one warehouse after the other.
   // -> { order: note } for anything still not fully committed.
   async function commitOrders(orders, ids, say, loc) {
     const dry = runDry || localStorage.getItem("nshWavesDryRun") === "1";
     const notes = {};
+    // Commitment Confirmed (10/12/2026): a line with it ticked never shows on Commit
+    // Orders, and the warehouse can't edit sales orders, so those lines are named, not tried.
+    const all = {};
+    orders.forEach((o) => (all[o] = ids[o]));
+    let before = {};
+    try {
+      before = commitNeeds(all, true);
+    } catch (e) {}
+    orders.forEach((o) => (before[o] || {}).firm && (notes[o] = FIRM_NOTE));
+    orders = orders.filter((o) => !notes[o] || (before[o] || {}).firm < (before[o] || {}).lines);
     const placeOf = (o) => ((loc || {})[o] || {}).id || "";
     for (const place of [...new Set(orders.map(placeOf))]) {
       const here = orders.filter((o) => placeOf(o) === place);
@@ -909,7 +947,7 @@
         say("Committing stock: " + o + " (" + (k + 1) + " of " + rest.length + ")...");
         const r = await commitOrder(o, ids[o], dry, place);
         // Partly done already: the check below says what's left, not an empty Commit Orders list.
-        if ((!r.ok && !tried[o]) || r.dry) notes[o] = r.note;
+        if (((!r.ok && !tried[o]) || r.dry) && notes[o] !== FIRM_NOTE) notes[o] = r.note;
       }
     }
     if (dry) return notes;
@@ -1199,7 +1237,7 @@
     const at = s.mode ? ORDER.indexOf(s.mode) : -1;
     const next = ORDER[at + 1];
     if (!next) {
-      await record(s, "skipped", "", NOT_LISTED);
+      await record(s, "skipped", "", notListed(order));
       clearOrder(s);
       return stepCriteria(s);
     }
@@ -1208,8 +1246,16 @@
     if (!ready) return fail(s, "The Wave Criteria page didn't load. NetSuite may have logged you out.");
 
     const filtered = next === "f1" || next === "f2";
+    // A warehouse Wave Criteria doesn't list: skip this order, carry on with the rest.
+    const place = (job && job.loc && job.loc[order]) || {};
+    const places = wavePlaces();
+    if (place.id && place.id !== KBH_WAREHOUSE && places && !places.has(String(place.id))) {
+      await record(s, "skipped", "", offList(place.name));
+      clearOrder(s);
+      return stepCriteria(s);
+    }
     const ok =
-      setDropdown("Transaction_LOCATION", (job && job.loc && job.loc[order] && job.loc[order].id) || KBH_WAREHOUSE) &&
+      setDropdown("Transaction_LOCATION", place.id || KBH_WAREHOUSE) &&
       setDropdown("Transaction_TYPE", TYPES[order.slice(0, 2)]) &&
       setDropdown("Transaction_TRANSACTIONNUMBERTEXTtype", filtered ? "CONTAINS" : "ANY");
     setText("Transaction_TRANSACTIONNUMBERTEXT", filtered ? digits : "");
@@ -1288,7 +1334,7 @@
         return goToCriteria();
       }
       // The full list loaded and this order isn't in it.
-      await record(s, "skipped", "", NOT_LISTED);
+      await record(s, "skipped", "", notListed(order));
       clearOrder(s);
       return goToCriteria();
     }
@@ -1656,6 +1702,10 @@
         // these get no wave, only their picking ticket (8/12/2026). Ticking Wave still works.
         const loc = found.loc || {};
         const mixed = toWave.filter((o) => loc[o] && loc[o].mixed);
+        // Stock only at a warehouse Wave Criteria doesn't have (e.g. Samples): ticket only.
+        const places = wavePlaces();
+        const off = toWave.filter((o) => loc[o] && loc[o].id && places && !places.has(String(loc[o].id)));
+        if (off.length) warnings.push("At a warehouse Wave Criteria doesn't have, so no wave. Only the picking ticket is ticked:\n" + off.map((o) => "  " + o + ": " + shortPlace(loc[o].name)).join("\n"));
         if (mixed.length) warnings.push("Items at two warehouses, so no wave. Only the picking ticket is ticked:\n" + mixed.map((o) => "  " + o + ": " + shortPlace(loc[o].name) + ", and " + loc[o].other.join(", ")).join("\n"));
         const elsewhere = toWave.filter((o) => loc[o] && loc[o].id !== KBH_WAREHOUSE);
         // 2/12/2026 (work like Ship Orders): the check list is a table with a Wave tick
@@ -1664,13 +1714,16 @@
         // show on their row. Unticked = left out. Ticks, codes and dates carry into the run.
         if (warnings.length) alert("Check your list before you carry on.\n\n" + warnings.join("\n\n"));
         const found_ = parsed.good.filter((o) => tn[o]);
-        const waveTick = new Set(toWave.filter((o) => !mixed.includes(o)));
+        const waveTick = new Set(toWave.filter((o) => !mixed.includes(o) && !off.includes(o)));
         const printTick = {};
-        mixed.forEach((o) => (printTick[o] = true));
+        mixed.concat(off).forEach((o) => (printTick[o] = true));
+        const offSet = new Set(off);
         // Commit tick (4/12/2026): orders with stock not committed start ticked while they're
         // being waved; unticked = waved as they are (stock that isn't committed isn't waved).
         const commitTick = {};
-        const commitOn = (o) => !!needs[o] && (commitTick[o] !== undefined ? commitTick[o] : waveTick.has(o));
+        // Lines held by Commitment Confirmed can't be committed: no Commit tick when that's all of them.
+        const canCommit = (o) => !!needs[o] && !(needs[o].firm >= needs[o].lines);
+        const commitOn = (o) => canCommit(o) && (commitTick[o] !== undefined ? commitTick[o] : waveTick.has(o));
         const codePick = {};
         let dels = {};
         const codeJob = { codes: codePick, pasteCodes: parsed.codes || {}, state: found.state || {}, guess: found.guess || {} };
@@ -1679,9 +1732,11 @@
           if (!tn[o]) return "Not found in NetSuite. Typo?";
           const bits = [];
           if (already[o]) bits.push("Already has wave " + already[o].join(", ") + (waveTick.has(o) ? ". Waving again." : printOn(o) ? ". Printing its ticket." : ". Unticked."));
-          else if (!waveTick.has(o) && !mixedSet.has(o)) bits.push("Left out.");
-          if (needs[o]) bits.push(needs[o].lines + " stock line" + (needs[o].lines === 1 ? "" : "s") + " not committed" + (!waveTick.has(o) ? "." : commitOn(o) ? ": committed first." : ": tick Commit to commit first."));
-          if (mixedSet.has(o) && !waveTick.has(o)) {
+          else if (!waveTick.has(o) && !mixedSet.has(o) && !offSet.has(o)) bits.push("Left out.");
+          if (needs[o] && needs[o].firm) bits.push(FIRM_NOTE);
+          else if (needs[o]) bits.push(needs[o].lines + " stock line" + (needs[o].lines === 1 ? "" : "s") + " not committed" + (!waveTick.has(o) ? "." : commitOn(o) ? ": committed first." : ": tick Commit to commit first."));
+          if (offSet.has(o) && !waveTick.has(o)) bits.push(offList(loc[o].name));
+          else if (mixedSet.has(o) && !waveTick.has(o)) {
             if (!already[o]) bits.push("Two warehouses, so no wave" + (printOn(o) ? ": ticket only." : "."), "Not at " + shortPlace(loc[o].name) + ": " + loc[o].other.join(", ") + ".");
           } else if (mixedSet.has(o)) bits.push("Waved at " + shortPlace(loc[o].name) + ". Left out: " + loc[o].other.join(", ") + ".");
           else if (loc[o] && loc[o].id !== KBH_WAREHOUSE) bits.push("Waved at " + loc[o].name + ".");
@@ -1695,9 +1750,9 @@
           // The boxes in the headings leave already waved orders alone (8/12/2026): those are only
           // ticked one by one.
           const fresh = found_.filter((o) => !already[o]);
-          const canWave = fresh.filter((o) => !mixedSet.has(o)); // nor two-warehouse ones, for Wave
+          const canWave = fresh.filter((o) => !mixedSet.has(o) && !offSet.has(o)); // nor two-warehouse ones, for Wave
           const hasSO = found_.some((o) => o.startsWith("SO"));
-          const needList = found_.filter((o) => needs[o]);
+          const needList = found_.filter(canCommit);
           const committing = needList.filter(commitOn);
           box.innerHTML =
             (waved.length ? '<p class="nsh-wave-had">' + waved.length + (waved.length === 1 ? " order already has a wave, so it's" : " orders already have a wave, so they're") + " unticked. Tick Print to print the ticket, or Wave to make another wave.</p>" : "") +
@@ -1713,7 +1768,7 @@
                       "<td>" + esc(o) + (poOf[o] ? ' <span class="nsh-wave-hint">(PO ' + esc(poOf[o]) + ")</span>" : "") + "</td>" +
                       "<td>" + esc((found.names || {})[o] || "") + "</td>" +
                       "<td>" + esc(already[o] ? already[o].join(", ") : "") + "</td>" +
-                      (needList.length ? "<td>" + (ok && needs[o] ? box_("nsh-wc-commit", commitOn(o)) : "") + "</td>" : "") +
+                      (needList.length ? "<td>" + (ok && canCommit(o) ? box_("nsh-wc-commit", commitOn(o)) : "") + "</td>" : "") +
                       (hasSO ? "<td>" + (ok && o.startsWith("SO") ? codeHtml(codeJob, o) : "") + "</td>" : "") +
                       "<td>" + box_("nsh-wc-print", printOn(o)) + "</td>" +
                       "<td>" + esc(noteOf(o)) + "</td></tr>"
@@ -1835,9 +1890,9 @@
               const started = await startJob(() => {
                 const autoPrint = !!(box.querySelector("#nsh-wave-autoprint") || {}).checked;
                 const made = buildJob(parsed, tn, found.ids, skip, already, leftOut);
-                made.items.forEach((it) => leftOut.has(it.order) && mixedSet.has(it.order) && (it.note = "Two warehouses, so no wave."));
+                made.items.forEach((it) => leftOut.has(it.order) && (mixedSet.has(it.order) ? (it.note = "Two warehouses, so no wave.") : offSet.has(it.order) && (it.note = offList(loc[it.order].name))));
                 return Object.assign(made, {
-                  loc: found.loc || {}, autoPrint, printState: "", del: readDels(), store: found.store || {}, state: found.state || {}, names: found.names || {}, guess: found.guess || {},
+                  loc: found.loc || {}, autoPrint, printState: "", del: readDels(), store: found.store || {}, state: found.state || {}, names: found.names || {}, guess: found.guess || {}, firm: Object.fromEntries(found_.filter((o) => needs[o] && needs[o].firm).map((o) => [o, true])),
                   print, codes: Object.assign({}, codePick), dry: runDry,
                 });
               });

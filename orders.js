@@ -152,6 +152,11 @@
         };
       });
     }
+    // A state typed wrong on an SO is put right, as Ship Orders and the tickets do (10/12/2026).
+    if (window.nshTicketCode && window.nshTicketCode.rightStates) {
+      const fix = window.nshTicketCode.rightStates(Object.keys(info).filter((o) => !info[o].isTO).map((o) => info[o]));
+      Object.keys(fix).forEach((o) => (info[o].state = fix[o]));
+    }
     const byId = {};
     Object.keys(info).forEach((o) => (byId[info[o].id] = o));
     const ids = Object.keys(byId);
@@ -557,6 +562,33 @@
     document.removeEventListener("copy", on, true);
     return done;
   }
+  // Rows that took a while to look up (10/12/2026: it needed two presses): the browser
+  // stops counting the click after a few seconds, so the plugin copies them itself. false if it
+  // can't, and the button then asks for one more click as before.
+  function copyByPlugin(text, html) {
+    return new Promise((done) => {
+      const id = "c" + Date.now() + Math.random();
+      const finish = (ok) => {
+        window.removeEventListener("message", on);
+        clearTimeout(timer);
+        done(ok);
+      };
+      const on = (e) => {
+        if (e.source === window && e.data && e.data.type === "nsh-clip-result" && e.data.id === id) finish(!!e.data.ok);
+      };
+      const timer = setTimeout(() => finish(false), 8000);
+      window.addEventListener("message", on);
+      const page = html ? '<html><head><meta charset="utf-8"></head><body>' + html + "</body></html>" : "";
+      window.postMessage({ type: "nsh-clip-send", id, text, html: page }, location.origin);
+    });
+  }
+  function showCopied(btn) {
+    if (!btn) return;
+    const prop = btn.tagName === "INPUT" ? "value" : "textContent";
+    const old = btn[prop];
+    btn[prop] = "Copied";
+    setTimeout(() => (btn[prop] = old), 1200);
+  }
   async function copyText(text, btn, html) {
     try {
       if (html && copyWithEvent(text, html)) {
@@ -817,6 +849,15 @@
       // Whole rows as plain text again (3/12/2026: the formatted copy didn't come through, so
       // DISPATCH and the rest are copied as before). trackerHtml / clip() kept for a later try.
       copy: (btn) => copyText([cws.length ? tabbed(cws) : "", retail.length ? tabbed(retail) : ""].filter(Boolean).join("\n\n"), btn, rowsHtml()),
+      // The same copy once the click no longer counts: true when it's on the clipboard.
+      copyLate: async (btn, label) => {
+        const ok = await copyByPlugin([cws.length ? tabbed(cws) : "", retail.length ? tabbed(retail) : ""].filter(Boolean).join("\n\n"), rowsHtml());
+        if (ok && btn) {
+          if (label) btn[btn.tagName === "INPUT" ? "value" : "textContent"] = label;
+          showCopied(btn);
+        }
+        return ok;
+      },
       html: () => rowsHtml(),
       clip: () => ({ cws: cwsClip, retail: retailClip, cwsCols: cwsCols.slice(0, cwsCut), retailCols: retailCols.slice(0, retailCut), html: clipHtml() }),
       download: (name) => {
@@ -922,8 +963,10 @@
         }
         input.value = "Copy Tracker Row";
         if (!ex) return alert("Copy tracker row: NetSuite hasn't finished loading " + tranid + ". Try again in a moment.");
-        // Browsers only allow copying shortly after a click: after a long wait, ask for one more click.
+        // Browsers only allow copying shortly after a click: after a long wait the plugin copies it,
+        // and if it can't, one more click is needed.
         if (Date.now() - started > 4000) {
+          if (await ex.copyLate(input, "Copy Tracker Row")) return;
           ready = ex;
           input.value = "Click again to copy";
           return;

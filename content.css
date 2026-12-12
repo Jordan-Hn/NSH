@@ -304,6 +304,9 @@ tr.nsh-group-row .nsh-group-count { font-weight: 400; color: #c9d1dc; margin-lef
 /* How much of a short order is missing (8/12/2026, Settings): on screen only. */
 .nsh-stock-pct::after { content: "\00a0" attr(data-pct); }
 @media print { .nsh-stock-pct { display: none; } }
+/* A work order for that item isn't built yet (12/12/2026). Exports write "(WO)" instead. */
+.nsh-wo { display: inline-block; margin-left: 4px; padding: 0 3px; border: 1px solid #afa9ec; border-radius: 3px; background: #eeedfe; color: #3c3489; font-size: 10px; font-weight: bold; line-height: 13px; text-indent: 0; vertical-align: 1px; cursor: default; }
+.nsh-wo:hover { background: #534ab7; border-color: #534ab7; color: #fff; }
 .nsh-stock-head, .nsh-stock-head .listheader, .nsh-checks-head, .nsh-checks-head .listheader, .nsh-progress-head, .nsh-progress-head .listheader { text-align: left !important; justify-content: flex-start !important; }
 /* Five Home tiles: the first (Pending Orders) spans the full width so the grid stays even. */
 .nsh-home-grid .nsh-home-tile:first-child:nth-last-child(odd) { grid-column: 1 / -1; }

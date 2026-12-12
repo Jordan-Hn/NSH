@@ -163,7 +163,7 @@
     if (lines.length <= 6) return '<div class="nsh-stock-all nsh-stock-codes">';
     colProbe = colProbe || document.createElement("canvas").getContext("2d");
     colProbe.font = '12px "Open Sans", Helvetica, Arial, sans-serif';
-    const w = Math.ceil(Math.max(...lines.map((l) => colProbe.measureText(itemLabel(l) + ": " + l.rest).width))) + 6;
+    const w = Math.ceil(Math.max(...lines.map((l) => colProbe.measureText(lineText(l)).width))) + 6;
     return '<div class="nsh-stock-all nsh-stock-codes nsh-stock-cols" style="--nsh-col-w:' + w + 'px">';
   }
   // Every stock line always shows (5/12/2026: orders get sent off and people need to see
@@ -342,6 +342,24 @@
     }
     return rates;
   }
+  // Work orders not built yet (12/12/2026): Planned, Released or In Process, made from the order
+  // for that line's item. { "soId|item": [{ no, status }] }. Can't look it up = none shown.
+  const OPEN_WO = ["WorkOrd:A", "WorkOrd:B", "WorkOrd:D"];
+  function openWorkOrders(lines) {
+    const out = {};
+    const ids = [...new Set(lines.filter((l) => l.soId && l.need > 0).map((l) => l.soId))];
+    try {
+      for (let i = 0; i < ids.length; i += 200)
+        searchAll(ids.slice(i, i + 200), (some) => window.nlapiSearchRecord("workorder", null, [["mainline", "is", "T"], "AND", ["createdfrom", "anyof", some], "AND", ["status", "anyof", OPEN_WO]], [col("createdfrom"), col("item"), col("tranid"), col("statusref")])).forEach((r) => {
+          const key = r.getValue("createdfrom") + "|" + r.getValue("item");
+          (out[key] = out[key] || []).push({ no: String(r.getValue("tranid") || ""), status: r.getText("statusref") || "" });
+        });
+    } catch (err) {
+      console.warn("[NetSuite Helper] work orders", err);
+      return {};
+    }
+    return out;
+  }
   function stockFor(rows, after) {
     if (!after) taken = {};
     const orders = [...new Set(rows.map((r) => r.so).filter((o) => /^SO\d+$/.test(o)))];
@@ -360,6 +378,7 @@
         const need = q - (Number(r.getValue("quantitycommitted")) || 0) - (Number(r.getValue("quantityshiprecv")) || 0);
         lines.push({
           so: String(r.getValue("tranid")).toUpperCase(),
+          soId: r.getId(),
           item: r.getValue("item"),
           name: r.getText("item"),
           // In this account the item's "display name" field holds the product code (e.g. 11GB0003).
@@ -380,6 +399,7 @@
     // What's available, per item and warehouse.
     const avail = {};
     const rates = stockRates(lines);
+    const wos = openWorkOrders(lines);
     const items = [...new Set(lines.filter((l) => l.need > 0 && !l.kit).map((l) => l.item))];
     const locs = [...new Set(lines.filter((l) => l.need > 0 && l.loc).map((l) => l.loc))];
     for (let i = 0; i < items.length && locs.length; i += 300) {
@@ -405,10 +425,11 @@
       const notCommitted = [];
       mine.forEach((l) => {
         if (l.need <= 0) return;
+        const wo = wos[l.soId + "|" + l.item];
         if (l.sleeve && (!l.loc || (avail[l.item + "|" + l.loc] || 0) < l.need)) return;
         const shown = (n) => tidy(n / l.rate);
         if (l.kit || !l.loc || !rates[l.item]) {
-          res.lines.push({ name: l.name, code: l.code, rest: shown(l.need) + " to check (" + (l.kit ? "kit" : !l.loc ? "no warehouse" : "carton size") + ")" });
+          res.lines.push({ name: l.name, code: l.code, wo, rest: shown(l.need) + " to check (" + (l.kit ? "kit" : !l.loc ? "no warehouse" : "carton size") + ")" });
           if (res.state === "ready") res.state = "check";
           return;
         }
@@ -417,10 +438,10 @@
         if (left >= l.need) {
           avail[key] = left - l.need;
           taken[key] = (taken[key] || 0) + l.need;
-          notCommitted.push({ name: l.name, code: l.code, rest: shown(l.need) + " not committed · " + shown(left) + " available" });
+          notCommitted.push({ name: l.name, code: l.code, wo, rest: shown(l.need) + " not committed · " + shown(left) + " available" });
         } else {
           res.state = "short";
-          res.lines.push({ name: l.name, code: l.code, rest: "need " + shown(l.need) + " · have " + shown(left) });
+          res.lines.push({ name: l.name, code: l.code, wo, rest: "need " + shown(l.need) + " · have " + shown(left) });
         }
       });
       if (res.state === "ready" && notCommitted.length) {
@@ -428,6 +449,8 @@
         res.lines = notCommitted;
       }
       if (res.state === "short" && pct) res.pct = pct;
+      // Counted only when a line on show has one, so the count and the badges agree (12/12/2026).
+      if (res.lines.some((l) => l.wo)) res.wo = true;
       out[r.so] = res;
     });
     return out;
@@ -761,10 +784,16 @@
     if (picksCut) toast("There are over 1000 unfinished waves, so some orders aren't listed");
   }
 
-  const FLAG_WORD = { nowave: "Printed, no wave", haswave: "Has a wave", pickwait: "Picking not started", pickpart: "Picking started", so: "Sales orders", to: "Transfer orders", notconfirmed: "Not confirmed", approval: "Pending approval", dept: "Department to check", nostart: "Not started", waved: "Waved", fulfilled: "Fulfilled" };
+  const FLAG_WORD = { nowave: "Printed, no wave", haswave: "Has a wave", pickwait: "Picking not started", pickpart: "Picking started", so: "Sales orders", to: "Transfer orders", notconfirmed: "Not confirmed", approval: "Pending approval", dept: "Department to check", nostart: "Not started", waved: "Waved", fulfilled: "Fulfilled", wo: "Work order" };
   const flagWord = (k) => (k.startsWith("chan:") ? k.slice(5).split(" : ").pop() : FLAG_WORD[k] || k);
   const isKkb = (chan) => !chan || !KKB_CHANS.length || matchesName(chan, KKB_CHANS);
+  // Work order is a count on the order list pages, from the stock check (12/12/2026).
   function flagsOf(so) {
+    const out = baseFlags(so);
+    if (!P.picking && lastStock && lastStock[so] && lastStock[so].wo) out.push("wo");
+    return out;
+  }
+  function baseFlags(so) {
     if (P.picking) return picks && picks[so] ? [picks[so].started ? "pickpart" : "pickwait", picks[so].isTO ? "to" : "so"] : [];
     if (extraKey(so)) return [extraKey(so)];
     const f = facts && facts[so];
@@ -879,7 +908,9 @@
     if (mode === "both" && l.code && l.code !== l.name) return l.code + " " + l.name;
     return l.name;
   }
-  const lineText = (l) => itemLabel(l) + ": " + l.rest;
+  // "(WO)" = a work order for that item isn't built yet. On the page it's a small badge instead.
+  const lineText = (l) => itemLabel(l) + ": " + l.rest + (l.wo ? " (WO)" : "");
+  const woTip = (l) => l.wo.map((w) => w.no + ": " + w.status).join("\n");
 
   // Stock lines in the PDF (27/11/2026: all-red text was hard to read): only "Short:" /
   // "Check:" keeps the colour; each item is dark text with its code/name in bold.
@@ -1146,7 +1177,7 @@
           (s.pct ? '<span class="nsh-stock-pct" data-pct="' + s.pct + '%"></span>' : "") +
           ": " + '<span class="nsh-stock-brief">' + esc(names[0]) + (names.length > 1 ? " +" + (names.length - 1) + " more" : "") + "</span></span>" +
           stockAllOpen(s.lines) +
-          s.lines.map((l, i) => '<div class="nsh-stock-line' + (i >= STOCK_SHOW ? " nsh-stock-extra" : "") + '">' + esc(itemLabel(l)) + ': <span class="nsh-ps-qty">' + esc(l.rest) + "</span></div>").join("") +
+          s.lines.map((l, i) => '<div class="nsh-stock-line' + (i >= STOCK_SHOW ? " nsh-stock-extra" : "") + '">' + esc(itemLabel(l)) + ': <span class="nsh-ps-qty">' + esc(l.rest) + "</span>" + (l.wo ? '<span class="nsh-wo" title="' + esc(woTip(l)) + '">WO</span>' : "") + "</div>").join("") +
           (s.lines.length > STOCK_SHOW ? '<a href="#" class="nsh-stock-more" data-n="' + (s.lines.length - STOCK_SHOW) + '">+' + (s.lines.length - STOCK_SHOW) + " more</a>" : "") +
           "</div>";
       }
@@ -1155,6 +1186,7 @@
   }
 
   let lastStock = null;
+  const woCount = (rows) => (lastStock ? rows.filter((r) => lastStock[r.so] && lastStock[r.so].wo).length : 0);
   function draw(rows, stock) {
     lastStock = stock;
     const t = today();
@@ -1167,7 +1199,8 @@
       if (isExtra(r)) return;
       counts[b] = (counts[b] || 0) + 1;
       if (isSamples(r)) counts.samples = (counts.samples || 0) + 1;
-      if (r.dept) depts[r.dept] = (depts[r.dept] || 0) + 1; // none when the list has no Department column (4/12/2026)
+      // Pending Picking has no department counts (12/12/2026): a TO's department is its store, one box each.
+      if (r.dept && !P.picking) depts[r.dept] = (depts[r.dept] || 0) + 1; // none when the list has no Department column (4/12/2026)
     });
 
     if (!P.picking) drawStock(rows, stock);
@@ -1220,6 +1253,7 @@
       ? [["Stock Short", count("stock", "short", stockCounts.short, true), "short"], ["Not Committed", count("stock", "uncommitted", stockCounts.uncommitted), "uncommitted"], ["Stock Ready", count("stock", "ready", stockCounts.ready), "ready"]]
           .concat(stockCounts.check ? [["Stock to Check", count("stock", "check", stockCounts.check), "check"]] : [])
           .filter((c) => showStat("stock", c[2]))
+          .concat(woCount(listed) && showStat("flag", "wo") ? [["Work Order", count("flag", "wo", woCount(listed))]] : [])
       : [["Stock", '<span class="nsh-stat-zero">Checking...</span>']];
     const deptCols = Object.keys(depts)
       .filter((d) => showStat("dept", d))
@@ -1365,8 +1399,13 @@
     const started = Date.now();
     exportListed((ex) => {
       if (Date.now() - started < 4000) return done(ex);
-      readyRows = { key, ex };
-      alert("The rows are ready. Choose Copy tracker rows again to copy them.");
+      // The click no longer counts after a long look-up (10/12/2026): the plugin copies them.
+      const late = ex.copyLate ? ex.copyLate() : Promise.resolve(false);
+      late.then((ok) => {
+        if (ok) return toast("Copied " + ex.count + " tracker row" + (ex.count === 1 ? "" : "s"));
+        readyRows = { key, ex };
+        alert("The rows are ready. Choose Copy tracker rows again to copy them.");
+      });
     }, { fromOrder: true, guessCourier: true });
   }
   function exportListed(fn, opts) {
@@ -1532,13 +1571,14 @@
       const b = bucket(r, t);
       counts[b] = (counts[b] || 0) + 1;
       if (isSamples(r)) counts.samples = (counts.samples || 0) + 1;
-      if (r.dept) depts[r.dept] = (depts[r.dept] || 0) + 1; // none when the list has no Department column (4/12/2026)
+      if (r.dept && !P.picking) depts[r.dept] = (depts[r.dept] || 0) + 1; // none when the list has no Department column (4/12/2026)
       const st = lastStock && lastStock[r.so];
       if (st) stockCounts[st.state]++;
     });
     const when = (HIDDEN.has("orders") ? [] : [["Orders", String(rows.length)]])
       .concat(BUCKETS.filter((b) => counts[b] && showStat("bucket", b)).map((b) => [LABELS[b], String(counts[b])]))
-      .concat([["Stock Short", "short"], ["Not Committed", "uncommitted"], ["Stock Ready", "ready"], ["Stock to Check", "check"]].filter((x) => stockCounts[x[1]] && showStat("stock", x[1])).map((x) => [x[0], String(stockCounts[x[1]])]));
+      .concat([["Stock Short", "short"], ["Not Committed", "uncommitted"], ["Stock Ready", "ready"], ["Stock to Check", "check"]].filter((x) => stockCounts[x[1]] && showStat("stock", x[1])).map((x) => [x[0], String(stockCounts[x[1]])]))
+      .concat(woCount(rows) && showStat("flag", "wo") ? [["Work Order", String(woCount(rows))]] : []);
     const dept = Object.keys(depts)
       .filter((d) => showStat("dept", d))
       .sort((a, b) => depts[b] - depts[a])
@@ -2388,7 +2428,64 @@
         td.toggleAttribute("data-blank", !td.textContent.replace(/\u00a0/g, " ").trim());
       })
     );
+    rows.forEach(addCopyLink);
   }
+  // Edit | View | Copy (11/12/2026): Copy puts that order's tracker row on the clipboard, the same
+  // row as Copy Tracker Row on the order. Only where the export tool is loaded (not Home).
+  function addCopyLink(r) {
+    if (!window.__nshOrderExport || !/^(SO|TO)\d+$/.test(r.so || "") || r.tr.querySelector(".nsh-copy-row")) return;
+    const view = [...r.tr.querySelectorAll("td a")].find((a) => a.textContent.trim() === "View");
+    if (!view) return;
+    const a = document.createElement("a");
+    a.href = "#";
+    a.className = (view.className.replace(/\bviewitem\b/, "").trim() + " nsh-copy-row").trim();
+    a.dataset.order = r.so;
+    a.title = "Copy this order's tracker row";
+    a.textContent = "Copy";
+    view.after(document.createTextNode(view.previousSibling && /\u00a0/.test(view.previousSibling.textContent) ? "\u00a0|\u00a0" : " | "), a);
+  }
+  let readyRow = null;
+  function copyOneRow(link) {
+    const order = link.dataset.order;
+    const api = window.__nshOrderExport;
+    if (!api) return alert("Copy: the export tool didn't load. Refresh this page.");
+    const say = (n) => toast(n ? "Copied the tracker row for " + order : "Copy: " + order + " wasn't found in NetSuite.");
+    if (readyRow && readyRow.order === order) {
+      const ex = readyRow.ex;
+      readyRow = null;
+      ex.copy();
+      return say(ex.count);
+    }
+    const started = Date.now();
+    document.body.style.cursor = "progress";
+    setTimeout(() => {
+      let ex;
+      try {
+        ex = api.trackerExport([order], { fromOrder: true, guessCourier: true });
+      } catch (err) {
+        document.body.style.cursor = "";
+        return alert("Copy: couldn't get " + order + " from NetSuite.\n\n" + (err.message || (err.getDetails && err.getDetails()) || err));
+      }
+      document.body.style.cursor = "";
+      if (!ex.count) return say(0);
+      if (Date.now() - started < 4000) {
+        ex.copy();
+        return say(ex.count);
+      }
+      (ex.copyLate ? ex.copyLate() : Promise.resolve(false)).then((ok) => {
+        if (ok) return say(ex.count);
+        readyRow = { order, ex };
+        alert("The row is ready. Click Copy again to copy it.");
+      });
+    }, 30);
+  }
+  document.addEventListener("click", (e) => {
+    const a = e.target.closest && e.target.closest("a.nsh-copy-row");
+    if (!a) return;
+    e.preventDefault();
+    e.stopPropagation();
+    copyOneRow(a);
+  }, true);
   // A "View" field next to NetSuite's Style field: a copy of that field's look
   // (attributes and ids stripped so NetSuite's own scripts leave it alone).
   function addViewField() {
@@ -2774,7 +2871,7 @@
     const group = (html) => (html ? '<span class="nsh-home-group">' + html + "</span>" : "");
     cell.innerHTML =
       group(BUCKETS.map((b) => stat("bucket", b, LABELS[b], counts[b], b === "overdue")).join("")) +
-      group(stock ? stat("stock", "short", "Stock short", sc.short, true) + stat("stock", "uncommitted", "Not committed", sc.uncommitted) + stat("stock", "ready", "Stock ready", sc.ready) + stat("stock", "check", "Stock to check", sc.check) : '<span class="nsh-home-stat"><span class="nsh-home-stat-label">Stock</span><span class="nsh-stat-zero">Checking...</span></span>') +
+      group(stock ? stat("stock", "short", "Stock short", sc.short, true) + stat("stock", "uncommitted", "Not committed", sc.uncommitted) + stat("stock", "ready", "Stock ready", sc.ready) + stat("stock", "check", "Stock to check", sc.check) + (stock && stat("flag", "wo", "Work order", listed.filter((r) => stock[r.so] && stock[r.so].wo).length)) : '<span class="nsh-home-stat"><span class="nsh-home-stat-label">Stock</span><span class="nsh-stat-zero">Checking...</span></span>') +
       (P.facts ? flagCounts(rows, stock).map((grp) => group(grp.map((x) => (x.wait ? "" : stat("flag", x.key, x.label, x.n, x.bad))).join(""))).join("") : "") +
       group(waved ? stat("flag", "haswave", "Has a wave", waved.size) : "") +
       group(MEMO_TAGS.map((tag) => stat("memo", tag, tag, listed.filter((r) => memoHas(r, tag)).length)).join("")) +

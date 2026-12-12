@@ -373,7 +373,7 @@ function buildPage() {
   const SUM_BASE = [
     ["orders", "Orders"], ["bucket:overdue", "Overdue"], ["bucket:today", "Ship today"], ["bucket:tomorrow", "Tomorrow"], ["bucket:soon", "Next few days"],
     ["bucket:later", "Later"], ["bucket:samples", "Samples"], ["bucket:nodate", "No ship date"], ["stock:short", "Stock short"], ["stock:uncommitted", "Not committed"],
-    ["stock:ready", "Stock ready"], ["stock:check", "Stock to check"], ["dept:*", "Departments"],
+    ["stock:ready", "Stock ready"], ["stock:check", "Stock to check"], ["flag:wo", "Work order"], ["dept:*", "Departments"],
   ];
   const SUM_ONLINE = SUM_BASE.concat([
     ["flag:notconfirmed", "Not confirmed"], ["flag:approval", "Pending approval"], ["flag:dept", "Department to check"], ["flag:nostart", "Not started"],

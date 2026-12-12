@@ -3,12 +3,14 @@
 // (8/12/2026), so they never disagree. Lends window.nshTicketCode only.
 //
 // For an SO with no courier pasted, in this order:
-//   0. delivered to our own warehouse = a pickup, whatever else the order says (9/12/2026).
+//   0. delivered to our own warehouse = a pickup, whatever else the order says (9/12/2026),
+//      and so is a ship-to that says so, e.g. "Pick-up" or "Click & Collect" (11/12/2026).
 //   1. the order's Ship Via, when it names a courier. Most orders only have a price there
 //      ("$32 Freight", "No charge"), which says nothing about the courier.
 //   2. what the customer's past shipments mostly went on. Samples accounts send to all sorts of
 //      people, so only their shipments to the same postcode count (9/12/2026).
-//   3. Chill, so the ship-to state.
+//   3. Chill, so the ship-to state. A state that disagrees with the suburb and postcode is
+//      put right first (10/12/2026), as Ship Orders does.
 // Whenever that comes out as Chill but Chill doesn't deliver to the address, it's the
 // customer's usual other courier (e.g. PU), else ST.
 
@@ -148,6 +150,68 @@
     return out;
   }
 
+  // ---------- a state typed wrong (10/12/2026) ----------
+  // As Ship Orders does it: the state and the postcode disagree, and the suburb goes with that
+  // postcode on Chill's list, so the state is the mistake (e.g. North Sydney VIC 2060 is NSW).
+  // list = [{ order, state, city, zip }] -> { order: right state }. Anything unclear is left out.
+  const STATE_NAMES = {
+    VICTORIA: "VIC", "NEW SOUTH WALES": "NSW", QUEENSLAND: "QLD", "WESTERN AUSTRALIA": "WA", "SOUTH AUSTRALIA": "SA",
+    TASMANIA: "TAS", "AUSTRALIAN CAPITAL TERRITORY": "ACT", "NORTHERN TERRITORY": "NT",
+  };
+  const STATE_LIST = ["VIC", "NSW", "QLD", "WA", "SA", "TAS", "ACT", "NT"];
+  const codeOf = (s) => {
+    const up = String(s || "").trim().toUpperCase();
+    return STATE_LIST.includes(up) ? up : STATE_NAMES[up] || "";
+  };
+  function zipState(zip) {
+    const z = String(zip || "").trim();
+    if (!/^\d{3,4}$/.test(z)) return "";
+    const n = Number(z);
+    if ((n >= 200 && n <= 299) || (n >= 2600 && n <= 2618) || (n >= 2900 && n <= 2920)) return "ACT";
+    if (n >= 800 && n <= 999) return "NT";
+    if (n >= 1000 && n <= 2999) return "NSW";
+    if ((n >= 3000 && n <= 3999) || (n >= 8000 && n <= 8999)) return "VIC";
+    if ((n >= 4000 && n <= 4999) || (n >= 9000 && n <= 9999)) return "QLD";
+    if (n >= 5000 && n <= 5999) return "SA";
+    if (n >= 6000 && n <= 6999) return "WA";
+    if (n >= 7000 && n <= 7999) return "TAS";
+    return "";
+  }
+  function rightStates(list, page) {
+    const out = {};
+    const was = nw;
+    if (page) nw = page;
+    try {
+      const odd = (list || []).filter((x) => {
+        const s = codeOf(x.state);
+        const z = zipState(x.zip);
+        return s && z && !sameState(s, z) && suburbKey(x.city);
+      });
+      if (!odd.length || typeof nw.nlapiSearchRecord !== "function") return out;
+      const zips = [...new Set(odd.map((x) => String(x.zip).trim()))];
+      const rows = [];
+      for (let i = 0; i < zips.length; i += 40)
+        (nw.nlapiSearchRecord(CHILL_TYPE, null, [anyIs(CHILL_POSTCODE, zips.slice(i, i + 40))], [col(CHILL_SUBURB, "group"), col(CHILL_STATE, "group"), col(CHILL_POSTCODE, "group")]) || []).forEach((r) =>
+          rows.push({ key: suburbKey(r.getValue(CHILL_SUBURB, null, "group")), state: codeOf(r.getValue(CHILL_STATE, null, "group")), zip: String(r.getValue(CHILL_POSTCODE, null, "group")).trim() })
+        );
+      odd.forEach((x) => {
+        const z = zipState(x.zip);
+        const pair = rows.filter((r) => r.zip === String(x.zip).trim() && r.key === suburbKey(x.city));
+        if (pair.length && pair.every((r) => r.state === z)) out[x.order] = z;
+      });
+    } catch (e) {
+      console.warn("[NetSuite Helper] state check skipped", e);
+    } finally {
+      nw = was;
+    }
+    return out;
+  }
+  // The same list with the right states in (new objects; the caller's are left alone).
+  function withRightStates(list) {
+    const fix = rightStates(list);
+    return list.map((x) => (fix[x.order] ? Object.assign({}, x, { state: fix[x.order], stateWas: x.state }) : x));
+  }
+
   // ---------- our own warehouse (9/12/2026) ----------
   // Its address is read from NetSuite's location records (KBH Warehouse and Online), once per page.
   // An order matches on the street, a number in the warehouse's range (e.g. 20, 26, 20-26, 20/26)
@@ -180,14 +244,35 @@
     }
   }
 
+  // The ship-to says it's a pickup (11/12/2026): "Shop name - Pick-up", "Click & Collect",
+  // "Self collection", "Collect from warehouse", "DHL for collection". Pick up only counts at
+  // the start of a line or after a dash, bracket or colon, so a surname like Pickup doesn't.
+  // Aus Post's "Parcel Collect" isn't one of these.
+  const PICKUP_WORDS = [
+    /(?:^|[-\u2013(\/:,|]\s*)pick[\s-]?up\b/im,
+    /\bclick\s*(?:&(?:amp;)?|and|n)\s*collect\b/i,
+    /\bself[\s-]?collect/i,
+    /\bcustomer\s+collect/i,
+    /\bcollect(?:ed)?\s+from\s+(?:the\s+)?(?:warehouse|kkb|koko)\b/i,
+    /\bfor\s+collection\b/i,
+    /\bto\s+be\s+collected\b/i,
+  ];
+  function saysPickup(x) {
+    const a = String((x && x.address) || "");
+    return !!a && PICKUP_WORDS.some((re) => re.test(a));
+  }
+
   // list = [{ order, entity, state (VIC...), city, zip, address, via (id), viaName }]
   // -> { order: { code (CHILL, ST, FW, PU...), from, st } }
   // A look-up that fails is skipped, so it falls back to the next best thing.
   function decide(all) {
     const out = {};
     if (!all.length || typeof nw.nlapiSearchRecord !== "function") return out;
-    const list = all.filter((x) => !atWarehouse(x));
-    all.forEach((x) => !list.includes(x) && (out[x.order] = { code: "PU", from: "warehouse" }));
+    const list = all.filter((x) => {
+      const why = atWarehouse(x) ? "warehouse" : saysPickup(x) ? "words" : "";
+      if (why) out[x.order] = { code: "PU", from: why };
+      return !why;
+    });
     if (!list.length) return out;
     const attempt = (what, fn) => {
       try {
@@ -234,11 +319,14 @@
   }
   // The code stamped on a ticket: Chill is the state. { order: { code, from } }
   function codes(list) {
+    list = withRightStates(list);
     const got = decide(list);
     const out = {};
     list.forEach((x) => {
       const p = got[x.order];
-      const code = p && (p.code === "CHILL" ? x.state || "" : p.code);
+      // A corrected state goes on the ticket the way the tools write states (ACT as NSW).
+      const state = x.stateWas ? (x.state === "ACT" ? "NSW" : x.state) : x.state;
+      const code = p && (p.code === "CHILL" ? state || "" : p.code);
       if (code) out[x.order] = { code, from: p.from };
     });
     return out;
@@ -248,7 +336,7 @@
     let got;
     try {
       nw = page || window;
-      got = decide(list);
+      got = decide(withRightStates(list));
     } finally {
       nw = window;
     }
@@ -257,5 +345,5 @@
     return out;
   }
 
-  window.nshTicketCode = { codes, couriers, pickGuess, methodCodes, viaCode, atWarehouse };
+  window.nshTicketCode = { codes, couriers, pickGuess, methodCodes, viaCode, atWarehouse, saysPickup, rightStates };
 })();

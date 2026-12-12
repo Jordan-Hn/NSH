@@ -689,3 +689,31 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
     .finally(() => reply({ ok: true }));
   return true;
 });
+
+// ---------- copying for a page (10/12/2026) ----------
+// A page can only copy just after a click. Rows that take a while to look up are copied here
+// instead, by an offscreen page (clip.html), which may copy at any time.
+chrome.runtime.onMessage.addListener((msg, sender, reply) => {
+  if (!msg || msg.type !== "nsh-clip") return;
+  if (pluginOff) return reply({ ok: false });
+  const from = sender.tab && sender.tab.url;
+  if (!from || !isAllowedSite(from)) return reply({ ok: false });
+  clipWrite(String(msg.text || ""), String(msg.html || "")).then(
+    (ok) => reply({ ok }),
+    () => reply({ ok: false })
+  );
+  return true;
+});
+async function clipWrite(text, html) {
+  if (!text || !chrome.offscreen) return false;
+  const open = chrome.runtime.getContexts ? await chrome.runtime.getContexts({ contextTypes: ["OFFSCREEN_DOCUMENT"] }) : [];
+  if (!open.length) {
+    try {
+      await chrome.offscreen.createDocument({ url: "clip.html", reasons: ["CLIPBOARD"], justification: "Copy tracker rows" });
+    } catch (e) {
+      if (!/single offscreen|already/i.test(String((e && e.message) || e))) throw e;
+    }
+  }
+  const res = await chrome.runtime.sendMessage({ type: "nsh-clip-doc", text, html });
+  return !!(res && res.ok);
+}
