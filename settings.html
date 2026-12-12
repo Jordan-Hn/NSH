@@ -85,10 +85,10 @@
   .sc-own { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 2fr); gap: 6px; }
   .sc-tool { line-height: 30px; }
   .sc-tool small { color: #8a94a0; }
-  #shortcuts .order, #stamps .order { display: flex; gap: 2px; }
-  #shortcuts .order button, #stamps .order button { width: 24px; height: 24px; padding: 0; font-size: 11px; }
-  #shortcuts td, #searchpages td { vertical-align: middle; }
-  #shortcuts .clash { color: #a15c00; font-size: 12px; margin-top: 4px; }
+  #buttons .order, #stamps .order { display: flex; gap: 2px; }
+  #buttons .order button, #stamps .order button { width: 24px; height: 24px; padding: 0; font-size: 11px; }
+  #buttons td { vertical-align: middle; }
+  #buttons .clash { color: #a15c00; font-size: 12px; margin-top: 4px; }
   #saved { position: fixed; right: 20px; bottom: 20px; background: #1b7f3b; color: #fff; padding: 8px 16px; border-radius: 6px; display: none; box-shadow: 0 2px 8px rgba(0,0,0,.2); }
   #ap-status { color: #66727f; display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .hidden-by-find { display: none !important; }
@@ -145,7 +145,6 @@
   <a href="#s-summary">Summary numbers</a>
   <a href="#s-online">Online Orders checks</a>
   <a href="#s-searches">Pages and buttons</a>
-  <a href="#s-shortcuts">Shortcuts</a>
   <a href="#s-tools">Turn tools on or off</a>
   <a href="#s-print">Printing</a>
   <a href="#s-backup">Back up settings</a>
@@ -274,23 +273,12 @@
 
   <section id="s-searches">
     <h2>Pages and buttons</h2>
-    <p class="intro">Order list pages with the Helper view, ours and your own, and where each one's button shows. To add a saved search, paste its address or just its number (after searchid=).</p>
+    <p class="intro">Every button in the Home page box and the Helper menu, in the order they show. Use the arrows to move one. Add your own saved searches (they open with the Helper view) or links to any NetSuite page.</p>
     <div class="set block"><div class="ctl">
-      <table class="list" id="searchpages"><colgroup><col><col style="width:130px"><col style="width:200px"><col style="width:96px"><col style="width:104px"><col style="width:46px"></colgroup>
-        <thead><tr><th>Page</th><th>Search number</th><th>Works like</th><th>Home box</th><th>Helper menu</th><th></th></tr></thead><tbody></tbody></table>
-      <div class="list-add"><button type="button" id="searchpage-add">+ Add saved search</button></div>
-      <p class="hint">The search needs a <b>Document Number</b> column. A <b>Ship Date</b> column gives it the sections.</p>
-    </div></div>
-  </section>
-
-  <section id="s-shortcuts">
-    <h2>Shortcuts</h2>
-    <p class="intro">The other tools in the Home page box and the Helper menu, and their order. Add links of your own too. The order list pages are in Pages and buttons above.</p>
-    <div class="set block"><div class="ctl">
-      <table class="list" id="shortcuts"><colgroup><col style="width:56px"><col><col style="width:96px"><col style="width:104px"><col style="width:46px"></colgroup>
-        <thead><tr><th></th><th>Shortcut</th><th>Home box</th><th>Helper menu</th><th></th></tr></thead><tbody></tbody></table>
-      <div class="list-add"><button type="button" id="shortcut-add">+ Add my own link</button> <button type="button" class="link" id="shortcut-reset">Reset to default</button></div>
-      <p class="hint">For your own link, copy the page's address from the browser. Only NetSuite pages work.</p>
+      <table class="list" id="buttons"><colgroup><col style="width:56px"><col><col style="width:120px"><col style="width:190px"><col style="width:90px"><col style="width:100px"><col style="width:46px"></colgroup>
+        <thead><tr><th></th><th>Button</th><th>Search number</th><th>Works like</th><th>Home box</th><th>Helper menu</th><th></th></tr></thead><tbody></tbody></table>
+      <div class="list-add"><button type="button" id="searchpage-add">+ Add saved search</button> <button type="button" id="shortcut-add">+ Add my own link</button> <button type="button" class="link" id="shortcut-reset">Reset to default</button></div>
+      <p class="hint">For a saved search, paste its address or just its number (after searchid=). It needs a <b>Document Number</b> column, and a <b>Ship Date</b> column gives it the sections. For your own link, copy the page's address from the browser. Only NetSuite pages work.</p>
     </div></div>
   </section>
 

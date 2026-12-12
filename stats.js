@@ -566,7 +566,7 @@
   // Not in the list or the other counts at the moment.
   const isExtra = (r) => {
     const k = extraKey(r.so);
-    return k === "nowave" || (k === "haswave" && !waveIn);
+    return k === "haswave" && !waveIn; // Printed, No Wave is in the list like any order (12/12/2026)
   };
   const EXTRA_LABEL = { haswave: "Has a Wave", nowave: "Printed, No Wave" };
   function noWaveFilters(expr) {
@@ -959,7 +959,6 @@
   const anyNot = (f) => !!(f && f.not && KINDS.some((k) => (f.not[k] || []).length));
   const statClass = (type, value) => (picked(type, value) ? " nsh-stat-on" : notPicked(type, value) || (value === "haswave" && !waveIn) ? " nsh-stat-off" : "");
   const statTip = (type, value) =>
-    value === "nowave" ? (picked(type, value) ? ' title="Showing only these. Click to go back to the normal list."' : ' title="Picking ticket printed, but no wave and nothing picked. Click to show them."') :
     value === "haswave" && !waveIn ? ' title="Hiding these. Click to show them in the list."' :
     picked(type, value) ? ' title="Showing only these. Click to hide them instead."' : notPicked(type, value) ? ' title="Hiding these. Click to show everything again."' : ' title="Click to show only these. Click again to hide them."';
   // Ship date range (3/12/2026): filter.from / filter.to as yyyy-mm-dd, either may be empty.
@@ -999,8 +998,7 @@
     const f = filter || { bucket: [], stock: [], dept: [], flag: [] };
     f.not = f.not || {};
     const drop = (list) => (list || []).filter((v) => v !== value);
-    if (value === "nowave" && picked(type, value)) f[type] = drop(f[type]); // hidden to start with: just on and off
-    else if (value === "haswave" && !waveIn) waveIn = true;
+    if (value === "haswave" && !waveIn) waveIn = true;
     else if (value === "haswave" && picked(type, value)) {
       f[type] = drop(f[type]);
       waveIn = false;

@@ -1,5 +1,5 @@
 {
-    "version":  "0.32.91",
+    "version":  "0.32.93",
     "files":  [
                   {
                       "path":  "autobill.js",
@@ -259,7 +259,7 @@
                   },
                   {
                       "path":  "content.js",
-                      "sha256":  "36B6FCE0ECF93ECF553D99FC1C0753DA4FCA19A494C00A30378C9E52A066F411"
+                      "sha256":  "91E865C052A6880BC44C15CABD71354670C7B62237D10D97D469280FF351CEC1"
                   },
                   {
                       "path":  "icons\\icon128.png",
@@ -295,7 +295,7 @@
                   },
                   {
                       "path":  "manifest.json",
-                      "sha256":  "5149863E0497CB2D040E2B8DBDA4C43266EE0AC96D5F2B53CEF5274F95B79C33"
+                      "sha256":  "E9B52B064C9061D0E90E3F3ACF4A81FBB0CE66A5E667489CCC844D7C2F207C39"
                   },
                   {
                       "path":  "orders.js",
@@ -307,11 +307,11 @@
                   },
                   {
                       "path":  "settings.html",
-                      "sha256":  "6AD108440F62F4830C59ED8B056A364C3BDFE3F5934AB5415F95259F221DD895"
+                      "sha256":  "9E7FA4A928012518FC47E09BFB1B6804820269F98463A50AEE43CBED5F5FCA84"
                   },
                   {
                       "path":  "settings.js",
-                      "sha256":  "623619F0083A58EE17ED0EF6BF09CD6F4C65FFBB09FF791B0384034B9098B78E"
+                      "sha256":  "45557D6AE899A973F3700A6FDE4FEB0FB519C6CDB9754DBB5C803CF509F861D9"
                   },
                   {
                       "path":  "ship.js",
@@ -327,7 +327,7 @@
                   },
                   {
                       "path":  "stats.js",
-                      "sha256":  "C18171E407469CD84A72D9EB726525F0DE75E50A57FEC45086579A3FDC54806F"
+                      "sha256":  "D3CEAE3C6307B523B1426875B6395FF262850CF0B0246B97DD89FB90D0223BBE"
                   },
                   {
                       "path":  "ticketcode.js",
@@ -335,12 +335,12 @@
                   },
                   {
                       "path":  "VERSION.txt",
-                      "sha256":  "F149B65380F9C995C3010DDE473D07B7D553B83347058CC3287D5882A61154D0"
+                      "sha256":  "23087CE5726619E8313104C0115884560E3C347D4F75F1EADB2E13D93B5C675D"
                   },
                   {
                       "path":  "waves.js",
                       "sha256":  "FAE689F924E8336F75B97664DCB41B7A27D2C963CA352DBDCC9941A186E9D9BF"
                   }
               ],
-    "signature":  "Xnk4jvoZLzWycK3kX3rNM03sxVi51uAXgoQxNzl1JfrWyNDYju2prJhKWTw5I2T6T5PAwdRbjIhiHfyh1l3zDXtNwYVADpfD3g36uZrLt3euBP4NVXPSsS9twxH9sf27KQ1XzX/Uh7kNPF2ybs3zKkraWAxM7utxTxSgbZTidFQS0K5eL2+L1djUp2PrIaMJCJjFhY24EoDZsPCMOkQFGV0zzMs3nQzXYpxjwerBVmVca7JkZn0GdRqbQ4/j1YtYe2dBM3TqDNR/Bcedc84vCFwzoHbUQrIXbhI0UlDqJ8S0/EzMqFmu4Qt4pIVxC4hu/I0sw0c0rljq1OQW4gw21a1GfzIqTqTmj8LT3qAQ4k/mY+wE1m4MBsLcAEBpJknB5EgYe2nLgHKEOZxchxRAwfA2Gp5ClMCjgjK/tBUbF4OX+URa7wc2r2mLYNCPy2NL7lY2JSHaLz8g+FUWIFWNWrdmaRz21vwlCs/YI0VJrFutr4127kd57UjAFwO6ZB4F"
+    "signature":  "Yjlnvs0QYKu1mHqmU5Q1OeZqaND/JwJz96weV9lls5lK7LoSSWMMNJANNxvTeN0+IAUnGbtK9w4DqrxzaFB45Zrf3ObZZJpFq+is6n1Th2rcd0yNJKgRNofD9owo/jkKZPlL/Jww5MfrzybMQIVbYXcX7gg9otX0I7z2mxDwTT1j/hhD2dEWjOi3uSOOfvSvleeuFltpAmk31IoVxh+SfPhDT8zg6bOTjtImF6Xb5cb0Zgw8uFce1XnlHLKJeeZL1exEHCXKI/YY+mmJ9LY1qqTOZCJxnEoeLqX4aUgU6AssAcnijqZB9rmCsINt8GkCPQMffMCoaBA6N7rvpmaCFumU8Y9Lm+s6XZW8M7raFmIrbqT8IreAgUj/IvY239uIam/DNtmRBOOxC01RrAOnvCPqFxautsWLsNdwGBBbV5eJfGnOGcDx/OlgmtEYHaboQQ3dMlG4wUlziv2I6DtXWf2EY+eV3UbHIqJG+K5emxiRZiAi5/pkUQzDGpItwfBy"
 }

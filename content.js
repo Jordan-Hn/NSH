@@ -230,9 +230,24 @@
   const netsuiteLink = (u) => /^\/(?!\/)/.test(u) || /^https:\/\/[\w.-]+\.netsuite\.com\//i.test(u);
   const escHtml = (x) => String(x == null ? "" : x).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
   function shortcutList() {
+    // Your own saved searches (Settings > Pages and buttons, 12/12/2026): placed where a { sp: sid }
+    // entry sits in the list, else after our order list pages.
+    const seen = new Set();
+    const own = (Array.isArray(SET.searchPages) ? SET.searchPages : []).map((s) => {
+      const id = String((s && s.id) || "").replace(/\D/g, "");
+      if (!id || seen.has(id)) return null;
+      seen.add(id);
+      return { key: "", sid: s.sid, name: String(s.name || "").trim() || "Saved search " + id, what: "", url: "/app/common/search/searchresults.nl?searchid=" + id + "&whence=", home: s.home !== false, menu: s.menu !== false };
+    }).filter(Boolean);
     const out = [];
+    const placed = new Set();
     (Array.isArray(SET.shortcuts) ? SET.shortcuts : []).forEach((r) => {
       if (!r) return;
+      if (r.sp !== undefined) {
+        const o = own.find((x) => x.sid && x.sid === r.sp);
+        if (o && !placed.has(o)) out.push(o), placed.add(o);
+        return;
+      }
       if (r.url !== undefined) {
         const url = String(r.url || "").trim();
         if (url && netsuiteLink(url)) out.push({ key: "", name: String(r.name || "").trim() || "My link", what: "", url, home: r.home !== false, menu: r.menu !== false });
@@ -246,15 +261,8 @@
       const before = i ? out.findIndex((x) => x.key === TOOL_PAGES[i - 1].key) : -1;
       out.splice(before < 0 ? out.length : before + 1, 0, Object.assign({}, t, { home: t.home !== false, menu: true }));
     });
-    // Your own saved searches (Settings > Order list pages, 12/12/2026) go after our order list pages.
-    const seen = new Set();
-    const own = (Array.isArray(SET.searchPages) ? SET.searchPages : []).map((s) => {
-      const id = String((s && s.id) || "").replace(/\D/g, "");
-      if (!id || seen.has(id)) return null;
-      seen.add(id);
-      return { key: "", name: String(s.name || "").trim() || "Saved search " + id, what: "", url: "/app/common/search/searchresults.nl?searchid=" + id + "&whence=", home: s.home !== false, menu: s.menu !== false };
-    }).filter(Boolean);
-    if (own.length) out.splice(Math.max(...["pending", "online", "picking"].map((k) => out.findIndex((x) => x.key === k))) + 1, 0, ...own);
+    const rest = own.filter((o) => !placed.has(o));
+    if (rest.length) out.splice(Math.max(...["pending", "online", "picking"].map((k) => out.findIndex((x) => x.key === k))) + 1, 0, ...rest);
     return out.filter((t) => !t.key || toolOn(t.key));
   }
   const toolPages = (where) => shortcutList().filter((t) => t[where]);

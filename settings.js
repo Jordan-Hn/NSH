@@ -394,67 +394,27 @@ function buildPage() {
       };
     });
   }
-  // Order list pages (12/12/2026): our pages (their Home box / Helper menu ticks live in S.shortcuts)
-  // and your own saved searches (ticks on the searchPages entry; content.js adds them after ours).
-  const LIST_PAGES = [["pending", "Pending Orders", "146970"], ["online", "Online Orders", "146261"], ["picking", "Pending Picking", ""]];
-  const isListPage = (r) => r.url === undefined && LIST_PAGES.some((x) => x[0] === r.key);
-  function drawSearchPages() {
-    S.shortcuts = shortcutList();
-    const t = $("#searchpages tbody");
-    const tick = (cls, i, on) => `<td><input type="checkbox" class="${cls}" data-i="${i}"${on ? " checked" : ""}></td>`;
-    t.innerHTML =
-      LIST_PAGES.map(([key, name, id]) => {
-        const r = S.shortcuts.find((x) => x.key === key && x.url === undefined) || {};
-        const off = S.tools[key] === false;
-        return (
-          `<tr><td class="sc-tool">${esc(name)}${off ? " <small>(tool turned off below)</small>" : ""}</td><td>${id || "<small>None</small>"}</td><td><small>Built in</small></td>` +
-          tick("lp-home", key, r.home !== false) + tick("lp-menu", key, r.menu !== false) + `<td class="act"></td></tr>`
-        );
-      }).join("") +
-      S.searchPages
-      .map(
-        (r, i) =>
-          `<tr><td><input type="text" data-i="${i}" class="sp-name" value="${esc(r.name || "").replace(/"/g, "&quot;")}" placeholder="Shown on its button, titles and file names"></td>` +
-          `<td><input type="text" data-i="${i}" class="sp-id" value="${esc(r.id || "")}" placeholder="e.g. 146970" inputmode="numeric"></td>` +
-          `<td><select data-i="${i}" class="sp-style"><option value="pending">Pending Orders page</option><option value="online">Online Orders page</option></select></td>` +
-          tick("sp-home", i, r.home !== false) + tick("sp-menu", i, r.menu !== false) +
-          `<td class="act"><button type="button" data-i="${i}" class="sp-del icon" title="Remove this search">&#x2715;</button></td></tr>`
-      )
-      .join("");
-    // Found by name when ticked: moving or removing a shortcut changes the list's order.
-    const listEntry = (key) => (S.shortcuts = shortcutList()).find((x) => x.key === key && x.url === undefined);
-    t.querySelectorAll(".lp-home").forEach((c) => (c.onchange = () => ((listEntry(c.dataset.i).home = c.checked), save())));
-    t.querySelectorAll(".lp-menu").forEach((c) => (c.onchange = () => ((listEntry(c.dataset.i).menu = c.checked), save())));
-    t.querySelectorAll(".sp-home").forEach((c) => (c.onchange = () => ((S.searchPages[c.dataset.i].home = c.checked), save())));
-    t.querySelectorAll(".sp-menu").forEach((c) => (c.onchange = () => ((S.searchPages[c.dataset.i].menu = c.checked), save())));
-    t.querySelectorAll(".sp-style").forEach((s) => ((s.value = S.searchPages[s.dataset.i].style || "pending"), (s.onchange = () => ((S.searchPages[s.dataset.i].style = s.value), save()))));
-    t.querySelectorAll(".sp-id").forEach((inp) => {
-      inp.onchange = () => {
-        // A pasted address works too: keep the searchid number.
-        const m = inp.value.match(/searchid=(\d+)/i) || inp.value.match(/(\d+)/);
-        S.searchPages[inp.dataset.i].id = m ? m[1] : "";
-        drawSearchPages();
-        save();
-      };
-    });
-    t.querySelectorAll(".sp-name").forEach((inp) => (inp.onchange = () => ((S.searchPages[inp.dataset.i].name = inp.value.trim()), save())));
-    t.querySelectorAll(".sp-del").forEach((b) => (b.onclick = () => (S.searchPages.splice(b.dataset.i, 1), drawSearchPages(), save())));
-  }
-
-  // Shortcuts: the tools in the Home box and Helper menu, in order, plus links of your own.
-  // Keep in step with content.js TOOL_PAGES. null = the usual list.
+  // Pages and buttons (12/12/2026): one list of every button in the Home box and Helper menu, in order:
+  // our pages and tools, your own saved searches ({ sp: sid } marks where one sits; its ticks are on
+  // the searchPages entry) and your own links. Keep in step with content.js TOOL_PAGES. null = the usual list.
+  const LIST_PAGES = { pending: "146970", online: "146261", picking: "" };
   const SHORTCUT_TOOLS = [
     ["pending", "Pending Orders"], ["online", "Online Orders"], ["picking", "Pending Picking"], ["bulkWaves", "Wave Creation"], ["bulkPrint", "Ticket Printing"],
     ["shipOrders", "Ship Orders"], ["bulkOpen", "Quick Open"],
   ];
   const usualShortcut = (key) => ({ key, home: key !== "picking", menu: true }); // Pending Picking: Helper menu only
   const usualShortcuts = () => SHORTCUT_TOOLS.map(([key]) => usualShortcut(key));
-  // Every tool once, in saved order, new tools after the one they follow above; own links kept.
+  // Every tool once, in saved order, new tools after the one they follow above; own links kept;
+  // every saved search once (new ones after our order list pages and any searches already placed).
   function shortcutList() {
+    const pages = Array.isArray(S.searchPages) ? S.searchPages : [];
+    pages.forEach((x) => x && !x.sid && (x.sid = Math.random().toString(36).slice(2, 10)));
     const out = [];
     (Array.isArray(S.shortcuts) ? S.shortcuts : usualShortcuts()).forEach((r) => {
       if (!r) return;
-      if (r.url !== undefined) out.push(r);
+      if (r.sp !== undefined) {
+        if (pages.some((x) => x && x.sid === r.sp) && !out.some((x) => x.sp === r.sp)) out.push(r);
+      } else if (r.url !== undefined) out.push(r);
       else if (SHORTCUT_TOOLS.some((t) => t[0] === r.key) && !out.some((x) => x.key === r.key)) out.push(r);
     });
     SHORTCUT_TOOLS.forEach(([key], i) => {
@@ -462,44 +422,75 @@ function buildPage() {
       const before = i ? out.findIndex((x) => x.key === SHORTCUT_TOOLS[i - 1][0]) : -1;
       out.splice(before < 0 ? out.length : before + 1, 0, usualShortcut(key));
     });
+    const after = () => Math.max(...Object.keys(LIST_PAGES).map((k) => out.findIndex((x) => x.key === k)), ...out.map((x, i) => (x.sp !== undefined ? i : -1))) + 1;
+    pages.forEach((x) => x && !out.some((r) => r.sp === x.sid) && out.splice(after(), 0, { sp: x.sid }));
     return out;
   }
   const netsuiteLink = (u) => /^\/(?!\/)/.test(u) || /^https:\/\/[\w.-]+\.netsuite\.com\//i.test(u);
-  function drawShortcuts() {
+  const attr = (x) => esc(x || "").replace(/"/g, "&quot;");
+  function drawButtons() {
     S.shortcuts = shortcutList();
-    const t = $("#shortcuts tbody");
-    // The order list pages are ticked in their own card, so they're left out here (12/12/2026).
-    const shown = S.shortcuts.map((r, i) => (isListPage(r) ? -1 : i)).filter((i) => i >= 0);
+    const t = $("#buttons tbody");
+    const last = S.shortcuts.length - 1;
+    const tick = (cls, i, on) => `<td><input type="checkbox" class="${cls}" data-i="${i}"${on ? " checked" : ""}></td>`;
+    const del = (i, what) => `<td class="act"><button type="button" class="icon bt-del" data-i="${i}" title="Remove this ${what}">&#x2715;</button></td>`;
     t.innerHTML = S.shortcuts
       .map((r, i) => {
-        if (isListPage(r)) return "";
-        const at = shown.indexOf(i);
-        const tool = r.url === undefined;
-        const name = tool ? (SHORTCUT_TOOLS.find((x) => x[0] === r.key) || [, r.key])[1] : "";
-        const off = tool && S.tools[r.key] === false;
+        const arrows =
+          `<td><div class="order"><button type="button" class="sc-up" data-i="${i}" title="Move up" ${i ? "" : "disabled"}>&#9650;</button>` +
+          `<button type="button" class="sc-down" data-i="${i}" title="Move down" ${i < last ? "" : "disabled"}>&#9660;</button></div></td>`;
+        if (r.sp !== undefined) {
+          const sp = S.searchPages.find((x) => x.sid === r.sp);
+          return (
+            `<tr>${arrows}<td><input type="text" data-i="${i}" class="sp-name" value="${attr(sp.name)}" placeholder="Name on its button"></td>` +
+            `<td><input type="text" data-i="${i}" class="sp-id" value="${attr(sp.id)}" placeholder="e.g. 146970" inputmode="numeric"></td>` +
+            `<td><select data-i="${i}" class="sp-style"><option value="pending">Pending Orders page</option><option value="online">Online Orders page</option></select></td>` +
+            tick("sp-home", i, sp.home !== false) + tick("sp-menu", i, sp.menu !== false) + del(i, "search") + `</tr>`
+          );
+        }
+        if (r.url !== undefined)
+          return (
+            `<tr>${arrows}<td><div class="sc-own"><input type="text" class="sc-name" data-i="${i}" value="${attr(r.name)}" placeholder="Name">` +
+            `<input type="text" class="sc-url" data-i="${i}" value="${attr(r.url)}" placeholder="https://...netsuite.com/app/..."></div>` +
+            (r.url && !netsuiteLink(r.url) ? '<div class="clash">Not a NetSuite address, so it isn\'t shown.</div>' : "") +
+            `</td><td></td><td><small>Link</small></td>` + tick("sc-home", i, r.home !== false) + tick("sc-menu", i, r.menu !== false) + del(i, "link") + `</tr>`
+          );
+        const name = (SHORTCUT_TOOLS.find((x) => x[0] === r.key) || [, r.key])[1];
+        const page = r.key in LIST_PAGES;
         return (
-          `<tr><td><div class="order"><button type="button" class="sc-up" data-i="${i}" title="Move up" ${at ? "" : "disabled"}>&#9650;</button>` +
-          `<button type="button" class="sc-down" data-i="${i}" title="Move down" ${at < shown.length - 1 ? "" : "disabled"}>&#9660;</button></div></td>` +
-          (tool
-            ? `<td class="sc-tool">${esc(name)}${off ? " <small>(tool turned off above)</small>" : ""}</td>`
-            : `<td><div class="sc-own"><input type="text" class="sc-name" data-i="${i}" value="${esc(r.name || "").replace(/"/g, "&quot;")}" placeholder="Name">` +
-              `<input type="text" class="sc-url" data-i="${i}" value="${esc(r.url || "").replace(/"/g, "&quot;")}" placeholder="https://...netsuite.com/app/..."></div>` +
-              (r.url && !netsuiteLink(r.url) ? '<div class="clash">Not a NetSuite address, so it isn\'t shown.</div>' : "") + `</td>`) +
-          `<td><input type="checkbox" class="sc-home" data-i="${i}"${r.home !== false ? " checked" : ""}></td>` +
-          `<td><input type="checkbox" class="sc-menu" data-i="${i}"${r.menu !== false ? " checked" : ""}></td>` +
-          `<td class="act">${tool ? "" : `<button type="button" class="icon sc-del" data-i="${i}" title="Remove this link">&#x2715;</button>`}</td></tr>`
+          `<tr>${arrows}<td class="sc-tool">${esc(name)}${S.tools[r.key] === false ? " <small>(tool turned off below)</small>" : ""}</td>` +
+          `<td>${page ? LIST_PAGES[r.key] || "<small>None</small>" : ""}</td><td><small>${page ? "Built in" : "Tool"}</small></td>` +
+          tick("sc-home", i, r.home !== false) + tick("sc-menu", i, r.menu !== false) + `<td class="act"></td></tr>`
         );
       })
       .join("");
-    const upd = () => (drawShortcuts(), save());
-    const move = (i, d) => { const a = S.shortcuts; const j = shown[shown.indexOf(i) + d]; if (j === undefined) return; [a[i], a[j]] = [a[j], a[i]]; upd(); };
+    const upd = () => (drawButtons(), save());
+    const sp = (i) => S.searchPages.find((x) => x.sid === S.shortcuts[i].sp);
+    const move = (i, d) => { const a = S.shortcuts; const j = i + d; if (j < 0 || j > last) return; [a[i], a[j]] = [a[j], a[i]]; upd(); };
     t.querySelectorAll(".sc-up").forEach((b) => (b.onclick = () => move(+b.dataset.i, -1)));
     t.querySelectorAll(".sc-down").forEach((b) => (b.onclick = () => move(+b.dataset.i, 1)));
     t.querySelectorAll(".sc-home").forEach((c) => (c.onchange = () => ((S.shortcuts[c.dataset.i].home = c.checked), save())));
     t.querySelectorAll(".sc-menu").forEach((c) => (c.onchange = () => ((S.shortcuts[c.dataset.i].menu = c.checked), save())));
     t.querySelectorAll(".sc-name").forEach((x) => (x.onchange = () => ((S.shortcuts[x.dataset.i].name = x.value.trim()), save())));
     t.querySelectorAll(".sc-url").forEach((x) => (x.onchange = () => ((S.shortcuts[x.dataset.i].url = x.value.trim()), upd())));
-    t.querySelectorAll(".sc-del").forEach((b) => (b.onclick = () => (S.shortcuts.splice(b.dataset.i, 1), upd())));
+    t.querySelectorAll(".sp-home").forEach((c) => (c.onchange = () => ((sp(c.dataset.i).home = c.checked), save())));
+    t.querySelectorAll(".sp-menu").forEach((c) => (c.onchange = () => ((sp(c.dataset.i).menu = c.checked), save())));
+    t.querySelectorAll(".sp-style").forEach((s) => ((s.value = sp(s.dataset.i).style || "pending"), (s.onchange = () => ((sp(s.dataset.i).style = s.value), save()))));
+    t.querySelectorAll(".sp-name").forEach((x) => (x.onchange = () => ((sp(x.dataset.i).name = x.value.trim()), save())));
+    t.querySelectorAll(".sp-id").forEach((x) => {
+      x.onchange = () => {
+        // A pasted address works too: keep the searchid number.
+        const m = x.value.match(/searchid=(\d+)/i) || x.value.match(/(\d+)/);
+        sp(x.dataset.i).id = m ? m[1] : "";
+        upd();
+      };
+    });
+    t.querySelectorAll(".bt-del").forEach((b) => (b.onclick = () => {
+      const r = S.shortcuts[b.dataset.i];
+      if (r.sp !== undefined) S.searchPages = S.searchPages.filter((x) => x.sid !== r.sp);
+      S.shortcuts.splice(b.dataset.i, 1);
+      upd();
+    }));
   }
 
   function draw() {
@@ -517,28 +508,27 @@ function buildPage() {
     });
     document.querySelectorAll("[data-tool]").forEach((el) => {
       el.checked = S.tools[el.dataset.tool] !== false;
-      el.onchange = () => ((S.tools[el.dataset.tool] = el.checked), save(), drawShortcuts(), drawSearchPages());
+      el.onchange = () => ((S.tools[el.dataset.tool] = el.checked), save(), drawButtons());
     });
     drawPaperwork();
     drawCouriers();
     drawSummaryPicks("status", SUM_BASE.concat([["flag:haswave", "Has a wave"], ["flag:nowave", "Printed, no wave"]]));
     drawSummaryPicks("online", SUM_ONLINE);
-    drawSearchPages();
-    drawShortcuts();
+    drawButtons();
     $("#shortcut-add").onclick = () => {
       S.shortcuts.push({ name: "", url: "", home: true, menu: true });
-      drawShortcuts();
-    };
-    $("#shortcut-reset").onclick = () => {
-      if (!confirm("Put the shortcuts back to the usual list? Your own links are removed.")) return;
-      S.shortcuts = null;
-      drawShortcuts();
-      drawSearchPages();
-      save();
+      drawButtons();
     };
     $("#searchpage-add").onclick = () => {
       S.searchPages.push({ id: "", name: "", style: "pending", home: true, menu: true });
-      drawSearchPages();
+      drawButtons();
+    };
+    $("#shortcut-reset").onclick = () => {
+      if (!confirm("Put the buttons back in the usual order, all showing? Your own links are removed. Your saved searches stay.")) return;
+      S.shortcuts = null;
+      S.searchPages.forEach((x) => ((x.home = true), (x.menu = true)));
+      drawButtons();
+      save();
     };
     drawStampList();
     $("#stamp-add").onclick = () => {
