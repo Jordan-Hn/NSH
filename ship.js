@@ -207,9 +207,70 @@
 
   // Cells are read by what they look like. The connote is the cell straight
   // after the courier (empty = not shipped yet); DISPATCHED is the YES/NO cell.
+  // Excel copies a cell with a line break in it inside quote marks ("" for a quote in it), so
+  // one tracker row arrives on several lines. Such cells become one cell again here, with a
+  // stand-in (\u0001n\u0001) that parseRows looks up in quoted[n]. Other text is left as it is.
+  function unquoteCells(text, quoted) {
+    let out = "";
+    let i = 0;
+    while (i < text.length) {
+      const atStart = i === 0 || text[i - 1] === "\t" || text[i - 1] === "\n";
+      if (atStart && text[i] === '"') {
+        let j = i + 1;
+        let value = "";
+        let end = -1;
+        while (j < text.length) {
+          if (text[j] === '"' && text[j + 1] === '"') {
+            value += '"';
+            j += 2;
+          } else if (text[j] === '"') {
+            if (j + 1 >= text.length || /[\t\r\n]/.test(text[j + 1])) end = j;
+            break;
+          } else value += text[j++];
+        }
+        if (end > 0 && /\n/.test(value)) {
+          quoted.push({ raw: text.slice(i, end + 1), value });
+          out += "\u0001" + (quoted.length - 1) + "\u0001";
+          i = end + 1;
+          continue;
+        }
+      }
+      out += text[i++];
+    }
+    return out;
+  }
+  const ORDER_NO = /^(SO|TO)\d{5,}$/;
+  const SEVERAL = /^(?:SO|TO)\d{5,}(?:[\s,;\/&+]+(?:SO|TO)\d{5,})+$/;
+  // Joined orders (12/12/2026): two SOs in one cell of a tracker row are shipped together. The top
+  // one gets the packages, the courier and the labels; the bottom one is just marked Shipped
+  // (Custom) and billed. Only a cell Excel copied with a line break in it counts: separate rows,
+  // or rows run together, never do. Two orders typed on one line, three or more, or a TO in
+  // the cell are left to do by hand.
+  function cellsOf(line, quoted) {
+    const meta = {};
+    const cells = line.split("\t").map((c) => {
+      const q = /^\s*\u0001(\d+)\u0001\s*$/.exec(c);
+      const v = q ? quoted[+q[1]].value : c;
+      const words = v.trim().toUpperCase().split(/\s+/).filter(Boolean);
+      if (q && words.length && words.every((w) => ORDER_NO.test(w))) {
+        if (words.length === 2 && words.every((w) => /^SO/.test(w)) && words[0] !== words[1]) meta.join = { top: words[0], bottom: words[1], raw: quoted[+q[1]].raw };
+        else if (words.length > 1) meta.bad = "Several orders in one cell (" + words.join(", ") + "): do it by hand";
+        return words[0];
+      }
+      if (!q && line.includes("\t") && SEVERAL.test(v.trim().toUpperCase())) {
+        meta.bad = "Several orders in one cell (" + v.trim().toUpperCase().split(/[\s,;\/&+]+/).join(", ") + "): do it by hand";
+        return v.trim().toUpperCase().match(/^(SO|TO)\d+/)[0];
+      }
+      return q ? v.replace(/\s+/g, " ").trim() : c;
+    });
+    return { line: cells.join("\t"), meta: meta.join || meta.bad ? meta : null };
+  }
+
   function parseRows(text) {
     const rows = [];
     const seen = {};
+    const quoted = [];
+    text = unquoteCells(String(text || ""), quoted);
     // Two rows pasted without a line break between them ("...7CTNS SO100002 CASH SALE..."):
     // split before every order number after the first, so each order keeps its own
     // cells (otherwise the first order could pick up the second one's packages, 25/11/2026).
@@ -221,13 +282,29 @@
       if (starts.length < 2) return [line];
       return starts.map((s, i) => line.slice(i ? s : 0, starts[i + 1] === undefined ? line.length : starts[i + 1]).replace(/[\s,;]+$/, ""));
     };
-    text.split(/\r?\n/).flatMap(splitJoined).forEach((line, lineNo) => {
+    const lines = text.split(/\r?\n/).flatMap((raw) => {
+      const c = cellsOf(raw, quoted);
+      return c.meta ? [c] : splitJoined(c.line).map((line) => ({ line, meta: null }));
+    });
+    lines.forEach(({ line, meta }, lineNo) => {
       if (!line.trim()) return;
       const cells = line.split("\t");
       const up = cells.map((c) => c.trim().toUpperCase());
       const soAt = up.findIndex((c) => /^(SO|TO)\d+$/.test(c));
       if (soAt < 0) return; // dates, dividers, headers
       const so = up[soAt];
+      // Joined orders as merged cells in the tracker (12/12/2026): the line right under a row has
+      // only an SO, in the same column, and every other cell blank (Excel copies a merged cell's
+      // value into its top row only). Same customer in NetSuite is still checked (pairJoined).
+      const prev = rows[rows.length - 1];
+      if (!meta && prev && prev.line === lineNo - 1 && cells.length > 2 && cells.length === prev.cells.length && /^SO/.test(so) && !prev.isTO &&
+          !prev.joinedWith && !prev.joinedTo && !prev.badJoin && prev.so !== so && up.every((c, i) => i === soAt || !c) &&
+          prev.cells.map((c) => c.trim().toUpperCase()).indexOf(prev.so) === soAt) {
+        prev.joinedWith = so;
+        rows.push(Object.assign({}, prev, { line: lineNo, raw: line, cells, so, joinedWith: undefined, joinedTo: prev.so, ownLine: true, ctn: 0, plt: 0, qtyText: "", connote: "", connoteAt: -1, dispatchedAt: -1, dupe: !!seen[so] }));
+        seen[so] = true;
+        return;
+      }
       // Store orders (TOs, Retail tracker: DATE, PO, TO, WAVE, STORE, STATE, CONNOTE #,
       // PLT/CTN, DELIVERY, SHIP DATE, COLLECTION, DISPATCH): shipped like a sales order,
       // always Chill Express, with Ready Freight's required delivery date from DELIVERY,
@@ -296,6 +373,18 @@
       // Carton rules can pick another courier's method; the order follows that one (1/12/2026).
       if (row.courierMethods && !(isTO && !cwsLayout)) row.courier = courierOfMethod(methodFor(row).name);
       seen[so] = true;
+      if (meta && meta.bad) row.badJoin = meta.bad;
+      if (meta && meta.join && meta.join.top === so) {
+        // Copy Rows gives the cell back as it was copied, both orders in it.
+        row.cells = cells.slice();
+        row.cells[soAt] = meta.join.raw;
+        row.joinedWith = meta.join.bottom;
+        rows.push(row);
+        const b = meta.join.bottom;
+        rows.push(Object.assign({}, row, { so: b, joinedWith: undefined, joinedTo: so, ctn: 0, plt: 0, qtyText: "", connote: "", connoteAt: -1, dispatchedAt: -1, dupe: !!seen[b] }));
+        seen[b] = true;
+        return;
+      }
       rows.push(row);
     });
     return rows;
@@ -319,9 +408,13 @@
     // Store orders get the same code as sales orders (30/11/2026).
     // Last 4 digits of the order number (was 3, changed 4/12/2026). Settings picks how many,
     // or the whole number (4/12/2026).
-    const digits = String(row.so).replace(/^\D+/, "");
     const n = setting("sleeveDigits", 4);
-    const last4 = n === "all" ? digits : digits.slice(-Math.min(9, Math.max(1, Number(n) || 4)));
+    const lastOf = (so) => {
+      const digits = String(so).replace(/^\D+/, "");
+      return n === "all" ? digits : digits.slice(-Math.min(9, Math.max(1, Number(n) || 4)));
+    };
+    // Joined orders: both numbers on the one sleeve, the top order first (12/12/2026).
+    const last4 = lastOf(row.so) + (row.joinedWith ? " + " + lastOf(row.joinedWith) : "");
     let code = "";
     if (row.courier === "CHILL") code = last4 + " " + (row.state === "ACT" ? "NSW" : row.state);
     else if (row.courier === "STE" || row.courier === "STP") code = last4 + " ST";
@@ -520,7 +613,7 @@
 
   // What to do with each row: { action: "ship" | "skip" | "flag", why, method, iff }
   function plan(rows, info) {
-    return rows.map((row) => {
+    const plans = rows.map((row) => {
       const rec = info[row.so];
       // A row with no state (e.g. just the order number): the order's ship-to state (2/12/2026).
       if (!row.state && rec && rec.state && !row.isTO) row.state = rec.state;
@@ -539,7 +632,9 @@
         return out("skip", why);
       };
       if (row.dupe) return out("skip", "Listed twice (done once)");
+      if (row.badJoin) return out("flag", row.badJoin);
       if (!rec) return out("flag", row.isTO ? "No transfer order with this number" : "No sales order with this number");
+      if (row.joinedTo) return planJoined(p, rec, out, doneAs);
       if (row.connote) return doneAs("Has a connote already (shipped)");
       // A store order with no PLT/CTN (the store's other TOs in the delivery): pushed, i.e.
       // Shipped with method Custom and saved, so the store gets its paperwork. No packages,
@@ -624,16 +719,70 @@
       // Items left off a done wave are ignored (23/11/2026): the pick tasks are Done, so it ships.
       p.iff = ifs[0];
       p.isTO = !!row.isTO;
-      // Paperwork by customer (Settings, 27/11/2026; Interflora gets a packing slip by default):
-      // "slip" = packing slip instead of the invoice, "both" = slip and invoice, else invoice.
-      const rule = (setting("paperwork", [{ name: "Interflora", paper: "slip" }]) || []).find(
-        (r) => r && String(r.name || "").trim() && String(rec.customer || "").toUpperCase().startsWith(String(r.name).trim().toUpperCase())
-      );
-      p.paper = rule ? rule.paper : "invoice";
-      p.interflora = p.paper === "slip" || p.paper === "both"; // gets a packing slip after the labels
+      paperFor(p, rec);
       p.listAfter = /^MYER/i.test(rec.customer) ? "Myer ASN" : /^COLES/i.test(rec.customer) ? "Coles portal" : "";
+      if (row.joinedWith) p.warn.push("Joined with " + row.joinedWith + ": this one gets the packages, courier and labels");
       return out("ship", "");
     });
+    return pairJoined(plans, info);
+  }
+  // Paperwork by customer (Settings, 27/11/2026; Interflora gets a packing slip by default):
+  // "slip" = packing slip instead of the invoice, "both" = slip and invoice, else invoice.
+  function paperFor(p, rec) {
+    const rule = (setting("paperwork", [{ name: "Interflora", paper: "slip" }]) || []).find(
+      (r) => r && String(r.name || "").trim() && String(rec.customer || "").toUpperCase().startsWith(String(r.name).trim().toUpperCase())
+    );
+    p.paper = rule ? rule.paper : "invoice";
+    p.interflora = p.paper === "slip" || p.paper === "both"; // gets a packing slip after the labels
+  }
+  // The bottom order of a joined pair: marked Shipped on Custom (no packages or labels), billed,
+  // and its invoice printed like any order. No sleeve: the top order's sleeve covers both.
+  function planJoined(p, rec, out, doneAs) {
+    p.custom = true;
+    p.method = METHOD.CUSTOM;
+    p.code = "";
+    const ifs = rec.ifs;
+    if (ifs.length > 1) return out("flag", ifs.length + " item fulfilments, do it by hand");
+    if (!ifs.length) return out("flag", rec.wave ? "Wave " + rec.wave + " but no item fulfilment, check it" : "Not picked yet (no wave or item fulfilment)");
+    const f = ifs[0];
+    if (f.statusRef === "shipped" && rec.invoices.length) {
+      doneAs("Item fulfilment already Shipped and billed", f);
+      p.code = "";
+      return p;
+    }
+    if (rec.invoices.length) return out("flag", "Already has an invoice (" + rec.invoices[0].tranid + "), do it by hand");
+    const leftoverWave = rec.wave && /released/i.test(rec.waveStatus);
+    if (rec.wave && !/complete/i.test(rec.waveStatus) && !leftoverWave) return out("flag", "Wave " + rec.wave + " is " + (rec.waveStatus || "not complete") + ", not Complete");
+    p.iff = f;
+    p.isTO = false;
+    paperFor(p, rec);
+    p.warn.push("Joined with " + p.row.joinedTo + ": " + (f.statusRef === "shipped" ? "already Shipped, gets billed" : "just marked Shipped (Custom, no packages) and billed"));
+    return out("ship", "");
+  }
+  // Both orders of a joined pair ship, or neither does.
+  function pairJoined(plans, info) {
+    plans.forEach((top) => {
+      if (!top.row.joinedWith) return;
+      const bot = plans.find((x) => x.row.joinedTo === top.row.so && x.row.so === top.row.joinedWith);
+      if (!bot) return;
+      const a = info[top.row.so];
+      const b = info[bot.row.so];
+      const stop = (x, why) => {
+        x.warn = [];
+        Object.assign(x, { action: "flag", why });
+      };
+      if (a && b && String(a.customerId) !== String(b.customerId)) {
+        stop(top, "Joined with " + bot.row.so + ", which is a different customer in NetSuite: do it by hand");
+        stop(bot, "Joined with " + top.row.so + ", which is a different customer in NetSuite: do it by hand");
+        return;
+      }
+      const waiting = (x) => x.action === "skip" && !x.done;
+      if (top.action === "flag" && bot.action === "ship") stop(bot, "Joined with " + top.row.so + ", which needs a look: do both by hand");
+      else if (bot.action === "flag" && top.action === "ship") stop(top, "Joined with " + bot.row.so + ", which needs a look (" + bot.why + "): do both by hand");
+      else if (waiting(top) && bot.action === "ship") Object.assign(bot, { action: "skip", why: "Joined with " + top.row.so + ", which isn't ready (" + top.why + ")", warn: [] });
+      else if (waiting(bot) && top.action === "ship") stop(top, "Joined with " + bot.row.so + ", which isn't ready (" + bot.why + ")");
+    });
+    return plans;
   }
 
   // ---------- keeping up on a slower PC (7/12/2026) ----------
@@ -1661,6 +1810,16 @@
     const ifId = p.iff.id;
     const ifUrl = "/app/accounting/transactions/itemship.nl?id=" + ifId;
     if (p.push) return pushOrder(p, dry, say, slot);
+    // Bottom order of a joined pair: Shipped on Custom, then billed like any order.
+    if (p.custom) {
+      const r = d.shipped ? "done" : await shipAsCustom(p.iff, dry, say, slot);
+      if (dry) {
+        p.dryResult = Object.assign({}, r, { method: "Custom, then billed", carrier: "" });
+        return "dry";
+      }
+      d.shipped = d.labels = true;
+      return billAndPrint(p, slot, say, null);
+    }
     // The Online fulfilment of a two-fulfilment order: just Shipped (Custom) first.
     const onlineIfs = p.onlineIfs || (p.onlineIf ? [p.onlineIf] : []);
     const dryOnline = [];
@@ -1853,6 +2012,15 @@
       return "done";
     }
 
+    return billAndPrint(p, slot, say, page);
+  }
+
+  // Steps 4 to 6: packing slip (Interflora), bill, invoice. page = the fulfilment already read, or null.
+  async function billAndPrint(p, slot, say, page) {
+    const d = (p.done = p.done || {});
+    const ifId = p.iff.id;
+    const ifUrl = "/app/accounting/transactions/itemship.nl?id=" + ifId;
+    const noFreight = p.row.courier === "PICKUP" || p.custom; // no connote on the invoice
     // 4. Interflora: packing slip straight after the labels (SOP 2 part F prints it before Bill).
     if (p.interflora && !d.slip && !d.paper) {
       say("Getting the packing slip...");
@@ -1865,7 +2033,7 @@
     const findInvoice = () => search("invoice", [["createdfrom", "anyof", p.rec.id], "AND", ["mainline", "is", "T"]], [col("tranid")])[0];
     let inv = findInvoice();
     if (!inv) {
-      const notBilled = p.row.courier === "PICKUP" ? "Shipped, not billed" : "Shipped, labels printed, not billed";
+      const notBilled = noFreight ? "Shipped, not billed" : "Shipped, labels printed, not billed";
       say("Billing: opening the invoice...");
       if (!page) page = await readFulfilment(ifId, p.rec.id);
       let billUrl = page.billUrl;
@@ -1936,7 +2104,7 @@
       }
     }
     p.invoice = { id: inv.getId(), tranid: inv.getValue("tranid") };
-    if (p.row.courier === "PICKUP") p.connote = p.invoice.tranid; // SOP 6: invoice number goes in CONNOTE #
+    if (p.row.courier === "PICKUP" && !p.custom) p.connote = p.invoice.tranid; // SOP 6: invoice number goes in CONNOTE #
     d.billed = true;
 
     // 6. Invoice (1 copy), connote stamped. Interflora already has its packing slip.
@@ -1944,7 +2112,7 @@
       say("Getting the invoice...");
       {
         let pdf = await fetchPdf(invoicePdfUrl(p.invoice.id));
-        if (p.row.courier !== "PICKUP" && setting("connote", true)) pdf = await stampConnote(pdf, p.connote);
+        if (!noFreight && setting("connote", true)) pdf = await stampConnote(pdf, p.connote);
         queuePrint(p, { bytes: pdf, name: "Invoice_" + p.invoice.tranid + ".pdf" });
       }
       d.paper = true;
@@ -2214,6 +2382,7 @@
   function pasteBack(plans) {
     return plans
       .map((p) => {
+        if (p.row.joinedTo) return p.row.ownLine ? p.row.cells.join("\t") : null; // a joined cell's row is the top order's; a merged row comes back as pasted
         const cells = p.row.cells.slice();
         if (p.result === "done" && p.connote && p.row.connoteAt >= 0) {
           cells[p.row.connoteAt] = p.connote;
@@ -2221,6 +2390,7 @@
         }
         return cells.join("\t");
       })
+      .filter((line) => line !== null)
       .join("\n");
   }
 
@@ -2409,7 +2579,7 @@
     if (p.picked && p.row.connoteAt > 0) p.row.cells[p.row.connoteAt - 1] = courierCodes().find((k) => COURIERS[k].method.id === m.id) || courierCodes().find((k) => courierOfMethod(COURIERS[k].method.name) === p.row.courier && p.row.courier !== "OTHER") || "";
   }
   function methodCell(p, i) {
-    if (p.action !== "ship" || p.push || !p.method) return esc(p.method ? p.method.name : "");
+    if (p.action !== "ship" || p.push || p.custom || !p.method) return esc(p.method ? p.method.name : "");
     const list = shipMethods().slice();
     if (!list.some((m) => m.id === p.method.id)) list.unshift(p.method);
     return '<select class="nsh-ship-method" data-i="' + i + '" aria-label="Shipping method for ' + esc(p.row.so) + '">' +
@@ -2423,7 +2593,7 @@
   // Enter) adds them to the pasted line and checks the list again, so every usual check still
   // runs. No button and no example text in the box since 11/12/2026: the grey 3CTNS read as filled in.
   const PKG_RE = /^(\d+)(CTNS?|CARTONS?|PLTS?|PALLETS?)(?:\+?(\d+)(CTNS?|CARTONS?|PLTS?|PALLETS?))?$/;
-  const canFill = (p) => !p.row.isTO && !p.row.dupe && p.rec && !p.done && (p.why === "No PLT/CTN (not picked yet)" || p.why === "Courier not recognised");
+  const canFill = (p) => !p.row.isTO && !p.row.dupe && !p.row.joinedWith && !p.row.joinedTo && p.rec && !p.done && (p.why === "No PLT/CTN (not picked yet)" || p.why === "Courier not recognised");
   const badCourier = (p) => p.action === "flag" && /on a pallet|^Myer should/.test(p.why);
   const courierOnly = (p) => p.why === "Courier not recognised";
   // The first code of each Couriers row (CHILL, STE, STP, FW, PICKUP, ...).
@@ -2548,13 +2718,18 @@
   // Enter in a packages box = check it straight away. Caught on window, capture phase: in NetSuite's
   // page form, Enter in a text box would submit the search (and freeze the tab).
   let fillEnter = null;
+  let pkgEnter = null;
+  // Packages can be changed on a ready order after Check List (12/12/2026). Not on rows with no
+  // packages (store pushes, the bottom of a joined pair) or rows copied from a two-line cell.
+  const canEditPkgs = (p) => p.action === "ship" && !p.push && !p.custom && !p.row.joinedTo && !!p.row.qtyText && p.row.raw.indexOf("\u0001") < 0;
   if (window.addEventListener) ["keydown", "keypress", "keyup"].forEach((type) =>
     window.addEventListener(type, (e) => {
       const t = e.target;
-      if (!t || !t.classList || !t.classList.contains("nsh-ship-fill-pkg") || e.key !== "Enter") return;
+      const edit = t && t.classList && t.classList.contains("nsh-ship-pkg-edit");
+      if (!t || !t.classList || (!edit && !t.classList.contains("nsh-ship-fill-pkg")) || e.key !== "Enter") return;
       e.stopImmediatePropagation();
       e.preventDefault();
-      if (type === "keydown" && fillEnter) fillEnter(+t.dataset.i);
+      if (type === "keydown" && (edit ? pkgEnter : fillEnter)) (edit ? pkgEnter : fillEnter)(+t.dataset.i);
     }, true));
 
   // kept = what was already changed on the list (checking a filled-in row again): the boxes filled in,
@@ -2580,13 +2755,16 @@
     }
     const plans = planList(rows, info);
     plans.forEach((p) => {
-      const m = p.action === "ship" && !p.push && kept.method[p.row.so];
+      const m = p.action === "ship" && !p.push && !p.custom && kept.method[p.row.so];
       if (m) useMethod(p, m);
     });
     const picked = plans.filter((p) => p.picked && p.action === "ship");
     const toShip = plans.filter((p) => p.action === "ship");
     const flagged = plans.filter((p) => p.action === "flag" && !canFill(p));
-    const warned = toShip.filter((p) => p.warn.length);
+    // Checking again after a change only pops up warnings that weren't shown yet (12/12/2026).
+    const seenWarn = kept.applied && kept.seenWarn ? kept.seenWarn : new Set();
+    const warned = toShip.filter((p) => p.warn.length && !seenWarn.has(p.row.so + "|" + p.warn.join("; ")));
+    toShip.forEach((p) => p.warn.length && seenWarn.add(p.row.so + "|" + p.warn.join("; ")));
     const fills = plans.map((p, i) => (canFill(p) ? fillCells(p, i, kept.fill[p.row.so]) : null));
     // Connote and Invoice columns (3/12/2026), as in the finished table, when any row is already
     // done; those rows then just say "Already done".
@@ -2609,7 +2787,7 @@
             (p.action === "ship" ? '<input type="checkbox" class="nsh-ship-pick" checked aria-label="Ship ' + esc(p.row.so) + '">' : "") +
             "</td><td>" + orderLink(p) + (p.done && p.done.iff ? ' <a href="/app/accounting/transactions/itemship.nl?id=' + esc(p.done.iff.id) + '" target="_blank">' + esc(p.done.iff.tranid) + "</a>" : "") + "</td><td>" + esc(p.row.customer) +
             "</td><td>" + (fills[i] ? fills[i].courier : p.done ? esc(p.done.method) : methodCell(p, i)) + (fills[i] ? "" : p.push ? "<br>Store order, no packages: marked Shipped only" : p.done ? "" : p.row.isTO ? "<br>Store order: packing slip, not billed" : p.interflora ? (p.paper === "both" ? "<br>Packing slip and invoice" : "<br>Packing slip, not invoice") : "") +
-            "</td><td>" + (fills[i] ? fills[i].pkgs : esc(pkgText(p.row))) + '</td><td class="nsh-ship-sleeve">' + esc(p.action === "ship" || p.done ? p.code : "") + "</td>" + doneCells(p) + '<td><span class="nsh-ship-status">' +
+            "</td><td>" + (fills[i] ? fills[i].pkgs : canEditPkgs(p) ? '<input type="text" class="nsh-ship-pkg-edit" data-i="' + i + '" size="7" value="' + esc(p.row.qtyText.replace(/\s+/g, "").toUpperCase()) + '" aria-label="Packages for ' + esc(p.row.so) + '">' : esc(pkgText(p.row))) + '</td><td class="nsh-ship-sleeve">' + esc(p.action === "ship" || p.done ? p.code : "") + "</td>" + doneCells(p) + '<td><span class="nsh-ship-status">' +
             (fills[i]
               ? esc(p.why === "Courier not recognised" ? "Pick the courier" : "No PLT/CTN: type the packages, e.g. 3CTNS") + "</span><span>"
               : p.done
@@ -2658,10 +2836,10 @@
       const pkgs = String(pkgBox.value || "").replace(/\s+/g, "").toUpperCase();
       if (!PKG_RE.test(pkgs)) {
         if (auto) {
-          if (pkgs) tr.querySelector(".nsh-ship-status").textContent = "Type it like 3CTNS, 1PLT or 1PLT+2CTNS";
+          if (pkgs) tr.querySelector(".nsh-ship-status").textContent = "Type it like 3CTNS or 1PLT";
           return;
         }
-        alert("Ship orders: type the packages for " + p.row.so + " like the tracker, e.g. 3CTNS, 1PLT or 1PLT+2CTNS.");
+        alert("Ship orders: type the packages for " + p.row.so + " like the tracker, e.g. 3CTNS or 1PLT.");
         return pkgBox.focus();
       }
       if (courBox && !courBox.value) {
@@ -2684,7 +2862,11 @@
       if (at < 0) return alert("Ship orders: couldn't find " + p.row.so + " in the box. Add the details to its row and click Check List.");
       used.add(i);
       ta.value = ta.value.slice(0, at) + line + ta.value.slice(at + p.row.raw.length);
-      const keep = { fill: {}, method: {}, off: {}, told: true, applied: p.row.so };
+      recheck(p, tr);
+    };
+    // What's been changed on the other rows is kept through the check (boxes, methods, unticked orders).
+    const recheck = (p, tr) => {
+      const keep = { fill: {}, method: {}, off: {}, told: true, applied: p.row.so, seenWarn };
       plans.forEach((x, n) => {
         const r = box.querySelector('tr[data-i="' + n + '"]');
         if (!r || x === p) return;
@@ -2695,10 +2877,30 @@
         if (x.methodChosen) keep.method[x.row.so] = x.method;
         if (on && !on.checked) keep.off[x.row.so] = true;
       });
+      if (p.methodChosen) keep.method[p.row.so] = p.method;
       tr.querySelector(".nsh-ship-status").textContent = "Checking...";
       setTimeout(() => checkList(ta.value, keep), 30); // lets "Checking..." show first
     };
+    // Packages changed on a ready order: the new amount goes in the pasted row's packages cell
+    // (any other packages cell is blanked), then the list is checked again.
+    const editPkgs = (i) => {
+      if (used.has(i)) return;
+      const p = plans[i];
+      const tr = box.querySelector('tr[data-i="' + i + '"]');
+      const pkgs = String(tr.querySelector(".nsh-ship-pkg-edit").value || "").replace(/\s+/g, "").toUpperCase();
+      if (pkgs === p.row.qtyText.replace(/\s+/g, "").toUpperCase()) return;
+      if (!PKG_RE.test(pkgs)) return (tr.querySelector(".nsh-ship-status").textContent = "Type it like 3CTNS or 1PLT");
+      const at = ta.value.indexOf(p.row.raw);
+      if (at < 0) return alert("Ship orders: couldn't find " + p.row.so + " in the box. Change the packages in its row and click Check List.");
+      let put = false;
+      const line = p.row.raw.split("\t").map((c) => (!PKG_RE.test(c.replace(/\s+/g, "").toUpperCase()) ? c : put ? "" : ((put = true), pkgs))).join("\t");
+      used.add(i);
+      ta.value = ta.value.slice(0, at) + line + ta.value.slice(at + p.row.raw.length);
+      recheck(p, tr);
+    };
     fillEnter = useFill;
+    pkgEnter = editPkgs;
+    box.querySelectorAll(".nsh-ship-pkg-edit").forEach((el) => el.addEventListener("change", () => editPkgs(+el.dataset.i)));
     box.querySelectorAll(".nsh-ship-fill-pkg").forEach((pk) => {
       const i = +pk.dataset.i;
       if (!courierOnly(plans[i])) pk.addEventListener("change", () => useFill(i, true));
@@ -2734,6 +2936,19 @@
       shipAll.indeterminate = n > 0 && n < picks.length;
     };
     picks.forEach((cb) => cb.addEventListener("change", syncAll));
+    // Joined orders are ticked and unticked together.
+    picks.forEach((cb) => {
+      const p = plans[+cb.closest("tr").dataset.i];
+      const other = p.row.joinedWith || p.row.joinedTo;
+      if (!other) return;
+      cb.addEventListener("change", () => {
+        const o = picks.find((x) => x !== cb && x.closest("tr").dataset.so === other);
+        if (o && o.checked !== cb.checked) {
+          o.checked = cb.checked;
+          o.dispatchEvent(new Event("change"));
+        }
+      });
+    });
     if (shipAll)
       shipAll.onchange = () => {
         picks.forEach((cb) => {
@@ -3097,9 +3312,10 @@
     if (out) out.value = pasteBack(plans);
     const connoteOf = (p) => (p.result === "done" && p.connote ? p.connote : p.row.connote || "");
     const copyConnotes = after.querySelector("#nsh-ship-copy-connotes");
-    if (copyConnotes) copyConnotes.onclick = (e) => copyText(plans.map(connoteOf).join("\n"), e.target);
+    const rowPlans = plans.filter((p) => !p.row.joinedTo || p.row.ownLine); // one per pasted row
+    if (copyConnotes) copyConnotes.onclick = (e) => copyText(rowPlans.map(connoteOf).join("\n"), e.target);
     const copyBoth = after.querySelector("#nsh-ship-copy-both");
-    if (copyBoth) copyBoth.onclick = (e) => copyText(plans.map((p) => p.row.so + "\t" + connoteOf(p)).join("\n"), e.target);
+    if (copyBoth) copyBoth.onclick = (e) => copyText(rowPlans.map((p) => p.row.so + "\t" + connoteOf(p)).join("\n"), e.target);
     const copy = after.querySelector("#nsh-ship-copy");
     if (copy) copy.onclick = (e) => copyText(out.value, e.target);
     // After a dry run: run the same pasted list for real, no re-pasting. It's
@@ -3123,7 +3339,7 @@
           fresh.forEach((x) => x.row.isTO && (x.noToSlip = !toSlipsOn()));
           // Methods picked in the dropdown before the dry run carry over too.
           plans.filter((x) => x.methodChosen).forEach((old) => {
-            const x = fresh.find((f) => f.row.so === old.row.so && f.action === "ship" && !f.push);
+            const x = fresh.find((f) => f.row.so === old.row.so && f.action === "ship" && !f.push && !f.custom);
             if (x) useMethod(x, old.method);
           });
         } catch (err) {
@@ -3163,7 +3379,7 @@
   // ---------- start ----------
 
   if (window.__nshShipTest) {
-    Object.assign(window.__nshShipTest, { changedWords, noteHtml, shortName, fitPhone, fitLines, fitToCourier, limitsOf, courierOfMethod, parseRows, methodFor, sleeveCode, pkgFor, sameCustomer, plan, pasteBack, family, stateFromPostcode, badState, stateCodeOf, fixState, openPage, nextLoad, formReady, readFulfilment, saveFulfilment, waitConnote, runOrder, shipAsCustom, billInBackgroundTab, canFill, filledLine, planList, rightState, followState, courierBlank, useMethod, queuePrint, flushPrints, mergeForManual, restoreJob, leftToDo, chillCheck, suburbKey });
+    Object.assign(window.__nshShipTest, { unquoteCells, pairJoined, billAndPrint, changedWords, noteHtml, shortName, fitPhone, fitLines, fitToCourier, limitsOf, courierOfMethod, parseRows, methodFor, sleeveCode, pkgFor, sameCustomer, plan, pasteBack, family, stateFromPostcode, badState, stateCodeOf, fixState, openPage, nextLoad, formReady, readFulfilment, saveFulfilment, waitConnote, runOrder, shipAsCustom, billInBackgroundTab, canFill, filledLine, planList, rightState, followState, courierBlank, useMethod, queuePrint, flushPrints, mergeForManual, restoreJob, leftToDo, chillCheck, suburbKey });
     return;
   }
   // For checking the suburb/postcode rules against the live Chill list (read-only).

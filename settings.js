@@ -394,17 +394,38 @@ function buildPage() {
       };
     });
   }
+  // Order list pages (12/12/2026): our pages (their Home box / Helper menu ticks live in S.shortcuts)
+  // and your own saved searches (ticks on the searchPages entry; content.js adds them after ours).
+  const LIST_PAGES = [["pending", "Pending Orders", "146970"], ["online", "Online Orders", "146261"], ["picking", "Pending Picking", ""]];
+  const isListPage = (r) => r.url === undefined && LIST_PAGES.some((x) => x[0] === r.key);
   function drawSearchPages() {
+    S.shortcuts = shortcutList();
     const t = $("#searchpages tbody");
-    t.innerHTML = S.searchPages
+    const tick = (cls, i, on) => `<td><input type="checkbox" class="${cls}" data-i="${i}"${on ? " checked" : ""}></td>`;
+    t.innerHTML =
+      LIST_PAGES.map(([key, name, id]) => {
+        const i = S.shortcuts.findIndex((r) => r.key === key && r.url === undefined);
+        const r = S.shortcuts[i];
+        const off = S.tools[key] === false;
+        return (
+          `<tr><td class="sc-tool">${esc(name)}${off ? " <small>(tool turned off below)</small>" : ""}</td><td>${id || "<small>None</small>"}</td><td><small>Built in</small></td>` +
+          tick("lp-home", i, r.home !== false) + tick("lp-menu", i, r.menu !== false) + `<td class="act"></td></tr>`
+        );
+      }).join("") +
+      S.searchPages
       .map(
         (r, i) =>
-          `<tr><td><input type="text" data-i="${i}" class="sp-id" value="${esc(r.id || "")}" placeholder="e.g. 146970" inputmode="numeric"></td>` +
-          `<td><input type="text" data-i="${i}" class="sp-name" value="${esc(r.name || "").replace(/"/g, "&quot;")}" placeholder="Shown in titles and file names"></td>` +
+          `<tr><td><input type="text" data-i="${i}" class="sp-name" value="${esc(r.name || "").replace(/"/g, "&quot;")}" placeholder="Shown on its button, titles and file names"></td>` +
+          `<td><input type="text" data-i="${i}" class="sp-id" value="${esc(r.id || "")}" placeholder="e.g. 146970" inputmode="numeric"></td>` +
           `<td><select data-i="${i}" class="sp-style"><option value="pending">Pending Orders page</option><option value="online">Online Orders page</option></select></td>` +
+          tick("sp-home", i, r.home !== false) + tick("sp-menu", i, r.menu !== false) +
           `<td class="act"><button type="button" data-i="${i}" class="sp-del icon" title="Remove this search">&#x2715;</button></td></tr>`
       )
       .join("");
+    t.querySelectorAll(".lp-home").forEach((c) => (c.onchange = () => ((S.shortcuts[c.dataset.i].home = c.checked), save())));
+    t.querySelectorAll(".lp-menu").forEach((c) => (c.onchange = () => ((S.shortcuts[c.dataset.i].menu = c.checked), save())));
+    t.querySelectorAll(".sp-home").forEach((c) => (c.onchange = () => ((S.searchPages[c.dataset.i].home = c.checked), save())));
+    t.querySelectorAll(".sp-menu").forEach((c) => (c.onchange = () => ((S.searchPages[c.dataset.i].menu = c.checked), save())));
     t.querySelectorAll(".sp-style").forEach((s) => ((s.value = S.searchPages[s.dataset.i].style || "pending"), (s.onchange = () => ((S.searchPages[s.dataset.i].style = s.value), save()))));
     t.querySelectorAll(".sp-id").forEach((inp) => {
       inp.onchange = () => {
@@ -446,15 +467,18 @@ function buildPage() {
   function drawShortcuts() {
     S.shortcuts = shortcutList();
     const t = $("#shortcuts tbody");
-    const n = S.shortcuts.length;
+    // The order list pages are ticked in their own card, so they're left out here (12/12/2026).
+    const shown = S.shortcuts.map((r, i) => (isListPage(r) ? -1 : i)).filter((i) => i >= 0);
     t.innerHTML = S.shortcuts
       .map((r, i) => {
+        if (isListPage(r)) return "";
+        const at = shown.indexOf(i);
         const tool = r.url === undefined;
         const name = tool ? (SHORTCUT_TOOLS.find((x) => x[0] === r.key) || [, r.key])[1] : "";
         const off = tool && S.tools[r.key] === false;
         return (
-          `<tr><td><div class="order"><button type="button" class="sc-up" data-i="${i}" title="Move up" ${i ? "" : "disabled"}>&#9650;</button>` +
-          `<button type="button" class="sc-down" data-i="${i}" title="Move down" ${i < n - 1 ? "" : "disabled"}>&#9660;</button></div></td>` +
+          `<tr><td><div class="order"><button type="button" class="sc-up" data-i="${i}" title="Move up" ${at ? "" : "disabled"}>&#9650;</button>` +
+          `<button type="button" class="sc-down" data-i="${i}" title="Move down" ${at < shown.length - 1 ? "" : "disabled"}>&#9660;</button></div></td>` +
           (tool
             ? `<td class="sc-tool">${esc(name)}${off ? " <small>(tool turned off above)</small>" : ""}</td>`
             : `<td><div class="sc-own"><input type="text" class="sc-name" data-i="${i}" value="${esc(r.name || "").replace(/"/g, "&quot;")}" placeholder="Name">` +
@@ -467,7 +491,7 @@ function buildPage() {
       })
       .join("");
     const upd = () => (drawShortcuts(), save());
-    const move = (i, d) => { const a = S.shortcuts; [a[i], a[i + d]] = [a[i + d], a[i]]; upd(); };
+    const move = (i, d) => { const a = S.shortcuts; const j = shown[shown.indexOf(i) + d]; if (j === undefined) return; [a[i], a[j]] = [a[j], a[i]]; upd(); };
     t.querySelectorAll(".sc-up").forEach((b) => (b.onclick = () => move(+b.dataset.i, -1)));
     t.querySelectorAll(".sc-down").forEach((b) => (b.onclick = () => move(+b.dataset.i, 1)));
     t.querySelectorAll(".sc-home").forEach((c) => (c.onchange = () => ((S.shortcuts[c.dataset.i].home = c.checked), save())));
@@ -492,7 +516,7 @@ function buildPage() {
     });
     document.querySelectorAll("[data-tool]").forEach((el) => {
       el.checked = S.tools[el.dataset.tool] !== false;
-      el.onchange = () => ((S.tools[el.dataset.tool] = el.checked), save(), drawShortcuts());
+      el.onchange = () => ((S.tools[el.dataset.tool] = el.checked), save(), drawShortcuts(), drawSearchPages());
     });
     drawPaperwork();
     drawCouriers();
@@ -511,7 +535,7 @@ function buildPage() {
       save();
     };
     $("#searchpage-add").onclick = () => {
-      S.searchPages.push({ id: "", name: "", style: "pending" });
+      S.searchPages.push({ id: "", name: "", style: "pending", home: true, menu: true });
       drawSearchPages();
     };
     drawStampList();

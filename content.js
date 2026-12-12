@@ -246,6 +246,15 @@
       const before = i ? out.findIndex((x) => x.key === TOOL_PAGES[i - 1].key) : -1;
       out.splice(before < 0 ? out.length : before + 1, 0, Object.assign({}, t, { home: t.home !== false, menu: true }));
     });
+    // Your own saved searches (Settings > Order list pages, 12/12/2026) go after our order list pages.
+    const seen = new Set();
+    const own = (Array.isArray(SET.searchPages) ? SET.searchPages : []).map((s) => {
+      const id = String((s && s.id) || "").replace(/\D/g, "");
+      if (!id || seen.has(id)) return null;
+      seen.add(id);
+      return { key: "", name: String(s.name || "").trim() || "Saved search " + id, what: "", url: "/app/common/search/searchresults.nl?searchid=" + id + "&whence=", home: s.home !== false, menu: s.menu !== false };
+    }).filter(Boolean);
+    if (own.length) out.splice(Math.max(...["pending", "online", "picking"].map((k) => out.findIndex((x) => x.key === k))) + 1, 0, ...own);
     return out.filter((t) => !t.key || toolOn(t.key));
   }
   const toolPages = (where) => shortcutList().filter((t) => t[where]);

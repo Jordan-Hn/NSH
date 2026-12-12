@@ -87,7 +87,7 @@
   .sc-tool small { color: #8a94a0; }
   #shortcuts .order, #stamps .order { display: flex; gap: 2px; }
   #shortcuts .order button, #stamps .order button { width: 24px; height: 24px; padding: 0; font-size: 11px; }
-  #shortcuts td { vertical-align: middle; }
+  #shortcuts td, #searchpages td { vertical-align: middle; }
   #shortcuts .clash { color: #a15c00; font-size: 12px; margin-top: 4px; }
   #saved { position: fixed; right: 20px; bottom: 20px; background: #1b7f3b; color: #fff; padding: 8px 16px; border-radius: 6px; display: none; box-shadow: 0 2px 8px rgba(0,0,0,.2); }
   #ap-status { color: #66727f; display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
@@ -144,7 +144,7 @@
   <a href="#s-lists">Order list pages</a>
   <a href="#s-summary">Summary numbers</a>
   <a href="#s-online">Online Orders checks</a>
-  <a href="#s-searches">More saved searches</a>
+  <a href="#s-searches">Pages and buttons</a>
   <a href="#s-shortcuts">Shortcuts</a>
   <a href="#s-tools">Turn tools on or off</a>
   <a href="#s-print">Printing</a>
@@ -273,11 +273,11 @@
   </section>
 
   <section id="s-searches">
-    <h2>More saved searches</h2>
-    <p class="intro">Give other saved searches the Helper view, like the Pending or Online Orders page. Paste the search's address or just its number (after searchid=).</p>
+    <h2>Pages and buttons</h2>
+    <p class="intro">Order list pages with the Helper view, ours and your own, and where each one's button shows. To add a saved search, paste its address or just its number (after searchid=).</p>
     <div class="set block"><div class="ctl">
-      <table class="list" id="searchpages"><colgroup><col style="width:140px"><col><col style="width:210px"><col style="width:46px"></colgroup>
-        <thead><tr><th>Search number</th><th>Name</th><th>Works like</th><th></th></tr></thead><tbody></tbody></table>
+      <table class="list" id="searchpages"><colgroup><col><col style="width:130px"><col style="width:200px"><col style="width:96px"><col style="width:104px"><col style="width:46px"></colgroup>
+        <thead><tr><th>Page</th><th>Search number</th><th>Works like</th><th>Home box</th><th>Helper menu</th><th></th></tr></thead><tbody></tbody></table>
       <div class="list-add"><button type="button" id="searchpage-add">+ Add saved search</button></div>
       <p class="hint">The search needs a <b>Document Number</b> column. A <b>Ship Date</b> column gives it the sections.</p>
     </div></div>
@@ -285,7 +285,7 @@
 
   <section id="s-shortcuts">
     <h2>Shortcuts</h2>
-    <p class="intro">What's in the Home page box and the Helper menu, and in what order. Add links of your own, e.g. a saved search you use every day.</p>
+    <p class="intro">The other tools in the Home page box and the Helper menu, and their order. Add links of your own too. The order list pages are in Pages and buttons above.</p>
     <div class="set block"><div class="ctl">
       <table class="list" id="shortcuts"><colgroup><col style="width:56px"><col><col style="width:96px"><col style="width:104px"><col style="width:46px"></colgroup>
         <thead><tr><th></th><th>Shortcut</th><th>Home box</th><th>Helper menu</th><th></th></tr></thead><tbody></tbody></table>
