@@ -2746,7 +2746,7 @@
       ? '<select class="nsh-ship-fill-cour" data-i="' + i + '" aria-label="Courier for ' + esc(p.row.so) + '"><option value="">Courier...</option>' +
         courierCodes().map((k) => '<option value="' + esc(k) + '"' + (k === pick ? " selected" : "") + ">" + esc(k) + "</option>").join("") + "</select>"
       : esc(p.method ? p.method.name : p.row.courier);
-    const pkgs = '<input type="text" class="nsh-ship-fill-pkg" data-i="' + i + '" size="7" value="' + esc((typed && typed.pkgs) || p.row.qtyText) + '" aria-label="Packages for ' + esc(p.row.so) + '">';
+    const pkgs = pkgPicker("nsh-ship-fill-pkg", i, (typed && typed.pkgs) || p.row.qtyText, p.row.so);
     return { courier, pkgs };
   }
   // The pasted line with the filled-in details added: state (if missing), courier (if missing), packages.
@@ -2771,7 +2771,7 @@
       const pk = tr.querySelector(".nsh-ship-fill-pkg");
       const co = tr.querySelector(".nsh-ship-fill-cour");
       if (so === skip || (!pk && !co)) return;
-      out.fill[so] = { pkgs: pk ? pk.value : "", courier: co ? co.value : null };
+      out.fill[so] = { pkgs: pk ? pkgValue(tr, "nsh-ship-fill-pkg") : "", courier: co ? co.value : null };
       const a = document.activeElement;
       if (a && (a === pk || a === co)) out.focus = { so, cls: a === pk ? "nsh-ship-fill-pkg" : "nsh-ship-fill-cour", at: a === pk ? a.selectionStart : null };
     });
@@ -2783,7 +2783,29 @@
   let pkgEnter = null;
   // Packages can be changed on a ready order after Check List (12/12/2026). Not on rows with no
   // packages (store pushes, the bottom of a joined pair) or rows copied from a two-line cell.
-  const canEditPkgs = (p) => p.action === "ship" && !p.push && !p.custom && !p.row.joinedTo && !!p.row.qtyText && p.row.raw.indexOf("\u0001") < 0;
+  const canEditPkgs = (p) => p.action === "ship" && !p.push && !p.custom && !p.row.joinedTo && !!p.row.qtyText && !(p.row.ctn && p.row.plt) && p.row.raw.indexOf("\u0001") < 0;
+  // Packages are a number and a CTN / PLT list (12/12/2026).
+  // Written into the row the tracker's way: 1CTN, 3CTNS, 1PLT, 2PLTS.
+  const pkgParts = (text) => {
+    const m = String(text || "").replace(/\s+/g, "").toUpperCase().match(/^(\d+)(C|P)/);
+    return m ? { n: m[1], unit: m[2] === "P" ? "PLT" : "CTN" } : { n: "", unit: "CTN" };
+  };
+  const pkgWrite = (n, unit) => n + unit + (Number(n) > 1 ? "S" : "");
+  const pkgPicker = (cls, i, text, so) => {
+    const v = pkgParts(text);
+    return '<input type="text" inputmode="numeric" class="' + cls + '" data-i="' + i + '" size="3" value="' + esc(v.n) + '" aria-label="How many packages for ' + esc(so) + '"> ' +
+      '<select class="nsh-ship-pkg-unit" data-i="' + i + '" aria-label="Cartons or pallets for ' + esc(so) + '">' +
+      ["CTN", "PLT"].map((u) => "<option" + (u === v.unit ? " selected" : "") + ">" + u + "</option>").join("") + "</select>";
+  };
+  // What's in a row's packages box and list, the tracker's way ("" = nothing typed). Packages typed
+  // in full in the box (2PLT) still count.
+  const pkgValue = (tr, cls) => {
+    const box = tr && tr.querySelector("." + cls);
+    const unit = tr && tr.querySelector(".nsh-ship-pkg-unit");
+    const typed = String(box ? box.value : "").replace(/\s+/g, "").toUpperCase();
+    if (/^\d+$/.test(typed)) return Number(typed) > 0 ? pkgWrite(String(Number(typed)), unit ? unit.value : "CTN") : typed;
+    return typed;
+  };
   if (window.addEventListener) ["keydown", "keypress", "keyup"].forEach((type) =>
     window.addEventListener(type, (e) => {
       const t = e.target;
@@ -2849,9 +2871,9 @@
             (p.action === "ship" ? '<input type="checkbox" class="nsh-ship-pick" checked aria-label="Ship ' + esc(p.row.so) + '">' : "") +
             "</td><td>" + orderLink(p) + (p.done && p.done.iff ? ' <a href="/app/accounting/transactions/itemship.nl?id=' + esc(p.done.iff.id) + '" target="_blank">' + esc(p.done.iff.tranid) + "</a>" : "") + "</td><td>" + esc(p.row.customer) +
             "</td><td>" + (fills[i] ? fills[i].courier : p.done ? esc(p.done.method) : methodCell(p, i)) + (fills[i] ? "" : p.push ? "<br>Store order, no packages: marked Shipped only" : p.done ? "" : p.row.isTO ? "<br>Store order: packing slip, not billed" : p.interflora ? (p.paper === "both" ? "<br>Packing slip and invoice" : "<br>Packing slip, not invoice") : "") +
-            "</td><td>" + (fills[i] ? fills[i].pkgs : canEditPkgs(p) && text.indexOf(p.row.raw) >= 0 ? '<input type="text" class="nsh-ship-pkg-edit" data-i="' + i + '" size="7" value="' + esc(p.row.qtyText.replace(/\s+/g, "").toUpperCase()) + '" aria-label="Packages for ' + esc(p.row.so) + '">' : esc(pkgText(p.row))) + '</td><td class="nsh-ship-sleeve">' + esc(p.action === "ship" || p.done ? p.code : "") + "</td>" + doneCells(p) + '<td><span class="nsh-ship-status">' +
+            "</td><td>" + (fills[i] ? fills[i].pkgs : canEditPkgs(p) && text.indexOf(p.row.raw) >= 0 ? pkgPicker("nsh-ship-pkg-edit", i, p.row.qtyText, p.row.so) : esc(pkgText(p.row))) + '</td><td class="nsh-ship-sleeve">' + esc(p.action === "ship" || p.done ? p.code : "") + "</td>" + doneCells(p) + '<td><span class="nsh-ship-status">' +
             (fills[i]
-              ? esc(p.why === "Courier not recognised" ? "Pick the courier" : "No PLT/CTN: type the packages, e.g. 3CTNS") + "</span><span>"
+              ? esc(p.why === "Courier not recognised" ? "Pick the courier" : "No PLT/CTN: type how many and pick CTN or PLT") + "</span><span>"
               : p.done
               ? "Already done"
               : esc(p.action === "ship" ? ((p.picked ? ["No courier pasted, check the method"] : []).concat(p.warn).join("; ") || "Ready") : (p.action === "flag" ? "Not shipped: " : "Skipped: ") + p.why)) + "</span>" +
@@ -2878,7 +2900,10 @@
           '<div class="nsh-wave-actions"><button type="button" class="nsh-primary" id="nsh-ship-go">' + (toShip.every((p) => p.row.isTO) ? "Ship " : "Ship and Bill ") + toShip.length + " Order" + (toShip.length > 1 ? "s" : "") + "</button></div>"
         : '<p class="nsh-wave-warn">Nothing to ship in this list.</p>');
     const msgs = [];
-    if (flagged.length) msgs.push("Not shipped (do these by hand):\n" + flagged.map((p) => "  " + p.row.so + ": " + p.why).join("\n"));
+    // Checking again after a change doesn't repeat orders already listed (12/12/2026).
+    const newFlags = flagged.filter((p) => !seenWarn.has("flag|" + p.row.so + "|" + p.why));
+    flagged.forEach((p) => seenWarn.add("flag|" + p.row.so + "|" + p.why));
+    if (newFlags.length) msgs.push("Not shipped (do these by hand):\n" + newFlags.map((p) => "  " + p.row.so + ": " + p.why).join("\n"));
     if (warned.length) msgs.push("Check these before you start:\n" + warned.map((p) => "  " + p.row.so + ": " + p.warn.join("; ")).join("\n"));
     const tell = picked.filter((p) => !kept.told);
     if (tell.length) msgs.push("No courier pasted, so one was picked. Change it under Method if it's wrong:\n" + tell.map((p) => "  " + p.row.so + ": " + p.picked).join("\n"));
@@ -2901,13 +2926,13 @@
       const tr = box.querySelector('tr[data-i="' + i + '"]');
       const pkgBox = tr.querySelector(".nsh-ship-fill-pkg");
       const courBox = tr.querySelector(".nsh-ship-fill-cour");
-      const pkgs = String(pkgBox.value || "").replace(/\s+/g, "").toUpperCase();
+      const pkgs = pkgValue(tr, "nsh-ship-fill-pkg");
       if (!PKG_RE.test(pkgs)) {
         if (auto) {
-          if (pkgs) tr.querySelector(".nsh-ship-status").textContent = "Type it like 3CTNS or 1PLT";
+          if (pkgs) tr.querySelector(".nsh-ship-status").textContent = "Type a number, e.g. 3";
           return;
         }
-        alert("Ship orders: type the packages for " + p.row.so + " like the tracker, e.g. 3CTNS or 1PLT.");
+        alert("Ship orders: type how many cartons or pallets " + p.row.so + " has, e.g. 3, and pick CTN or PLT.");
         return pkgBox.focus();
       }
       if (courBox && !courBox.value) {
@@ -2941,7 +2966,7 @@
         const pk = r.querySelector(".nsh-ship-fill-pkg");
         const co = r.querySelector(".nsh-ship-fill-cour");
         const on = r.querySelector(".nsh-ship-pick");
-        if (pk) keep.fill[x.row.so] = { pkgs: pk.value, courier: co ? co.value : null };
+        if (pk) keep.fill[x.row.so] = { pkgs: pkgValue(r, "nsh-ship-fill-pkg"), courier: co ? co.value : null };
         if (x.methodChosen) keep.method[x.row.so] = x.method;
         if (on && !on.checked) keep.off[x.row.so] = true;
       });
@@ -2955,9 +2980,10 @@
       if (used.has(i)) return;
       const p = plans[i];
       const tr = box.querySelector('tr[data-i="' + i + '"]');
-      const pkgs = String(tr.querySelector(".nsh-ship-pkg-edit").value || "").replace(/\s+/g, "").toUpperCase();
-      if (pkgs === p.row.qtyText.replace(/\s+/g, "").toUpperCase()) return;
-      if (!PKG_RE.test(pkgs)) return (tr.querySelector(".nsh-ship-status").textContent = "Type it like 3CTNS or 1PLT");
+      const pkgs = pkgValue(tr, "nsh-ship-pkg-edit");
+      const was = pkgParts(p.row.qtyText), now = pkgParts(pkgs);
+      if (now.n === was.n && now.unit === was.unit && PKG_RE.test(pkgs)) return;
+      if (!PKG_RE.test(pkgs)) return (tr.querySelector(".nsh-ship-status").textContent = "Type a number, e.g. 3");
       const at = ta.value.indexOf(p.row.raw);
       if (at < 0) return alert("Ship orders: couldn't find " + p.row.so + " in the box. Change the packages in its row and click Check List.");
       let put = false;
@@ -2976,6 +3002,17 @@
       recheck(plans[+tr.dataset.i], tr);
     }));
     box.querySelectorAll(".nsh-ship-pkg-edit").forEach((el) => el.addEventListener("change", () => editPkgs(+el.dataset.i)));
+    // Picking CTN or PLT counts as a change once there's a number.
+    box.querySelectorAll(".nsh-ship-pkg-unit").forEach((sel) => sel.addEventListener("change", () => {
+      const i = +sel.dataset.i;
+      const tr = sel.closest("tr");
+      if (tr.querySelector(".nsh-ship-pkg-edit")) return editPkgs(i);
+      const pk = tr.querySelector(".nsh-ship-fill-pkg");
+      if (!pk || !pk.value.trim()) return;
+      if (!courierOnly(plans[i])) return useFill(i, true);
+      const co = tr.querySelector(".nsh-ship-fill-cour");
+      if (co && co.value) useFill(i);
+    }));
     box.querySelectorAll(".nsh-ship-fill-pkg").forEach((pk) => {
       const i = +pk.dataset.i;
       if (!courierOnly(plans[i])) pk.addEventListener("change", () => useFill(i, true));
@@ -3454,7 +3491,7 @@
   // ---------- start ----------
 
   if (window.__nshShipTest) {
-    Object.assign(window.__nshShipTest, { unjoined, mergedPairs, mergedFromHtml, useMergeInfo, unquoteCells, pairJoined, billAndPrint, changedWords, noteHtml, shortName, fitPhone, fitLines, fitToCourier, limitsOf, courierOfMethod, parseRows, methodFor, sleeveCode, pkgFor, sameCustomer, plan, pasteBack, family, stateFromPostcode, badState, stateCodeOf, fixState, openPage, nextLoad, formReady, readFulfilment, saveFulfilment, waitConnote, runOrder, shipAsCustom, billInBackgroundTab, canFill, filledLine, planList, rightState, followState, courierBlank, useMethod, queuePrint, flushPrints, mergeForManual, restoreJob, leftToDo, chillCheck, suburbKey });
+    Object.assign(window.__nshShipTest, { pkgParts, pkgWrite, pkgPicker, pkgValue, unjoined, mergedPairs, mergedFromHtml, useMergeInfo, unquoteCells, pairJoined, billAndPrint, changedWords, noteHtml, shortName, fitPhone, fitLines, fitToCourier, limitsOf, courierOfMethod, parseRows, methodFor, sleeveCode, pkgFor, sameCustomer, plan, pasteBack, family, stateFromPostcode, badState, stateCodeOf, fixState, openPage, nextLoad, formReady, readFulfilment, saveFulfilment, waitConnote, runOrder, shipAsCustom, billInBackgroundTab, canFill, filledLine, planList, rightState, followState, courierBlank, useMethod, queuePrint, flushPrints, mergeForManual, restoreJob, leftToDo, chillCheck, suburbKey });
     return;
   }
   // For checking the suburb/postcode rules against the live Chill list (read-only).
