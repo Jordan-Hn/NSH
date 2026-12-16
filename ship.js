@@ -2056,7 +2056,8 @@
         }
         if (!href) throw step("Shipped, labels not printed, not billed", "no Download Labels link on the item fulfilment");
         const url = new URL(href, location.href);
-        const name = "Labels_" + p.row.so + "_" + consid + ".pdf";
+        // "_pallet" tells AutoPrint to print pallet copies without having to read the label (17/12/2026).
+        const name = "Labels_" + p.row.so + "_" + consid + (p.row.plt ? "_pallet" : "") + ".pdf";
         // The link points at NetSuite's extforms host; the same file path works on this
         // host with the login, so the PDF can be checked before printing.
         if (/\.netsuite\.com$/i.test(url.hostname)) queuePrint(p, { bytes: await fetchPdf(url.pathname + url.search), name });

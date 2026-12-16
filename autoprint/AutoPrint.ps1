@@ -149,9 +149,16 @@ function Get-PrintJob($file) {
         $copies = $LabelCopies
         # Labels are black and white anyway; monochrome keeps the print job small.
         $printer = $LabelPrinter; $scale = 'fit,monochrome'
-        if ($PdfToText) {
-            $text = (& $PdfToText -q $file.FullName - 2>$null) -join "`n"
+        # Ship Orders says so in the file name (17/12/2026); for any other label its text is read.
+        if ($file.Name -match '(?i)^(\d{10,}_)?Labels_.*_pallet\.pdf$') {
+            $copies = $PalletCopies; $why += ', pallet label'
+        } elseif ($PdfToText) {
+            # pdftotext needs Microsoft's Visual C++ files: without them it stops with no text, and
+            # pallet labels printed once with nothing in the log.
+            $text = ''; $global:LASTEXITCODE = -1
+            try { $text = (& $PdfToText -q $file.FullName - 2>$null) -join "`n" } catch {}
             if ($text -match $PalletPattern) { $copies = $PalletCopies; $why += ', pallet label' }
+            elseif ($LASTEXITCODE -ne 0) { Write-Log "  couldn't read the label's text (pdftotext code $LASTEXITCODE), so a pallet label prints once. Installing the Microsoft Visual C++ Redistributable (x64) fixes it" }
         } else { Write-Log "  pdftotext not found; pallet labels print once" }
     } else {
         $printer = $PagePrinter; $scale = 'shrink,paper=A4,simplex'
