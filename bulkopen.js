@@ -314,6 +314,7 @@
         box.innerHTML = '<p class="nsh-wave-warn">No SO or TO numbers found in the box.</p>';
         return;
       }
+      if (found.orders.length) await ex.room(found.orders.length);
       rows = found.orders.length ? ex.trackerExport(found.orders, { fromOrder: true, guessCourier: true }) : null;
     } catch (err) {
       return alert("Copy tracker rows: couldn't look the orders up in NetSuite. Refresh the page and try again.");

@@ -52,8 +52,54 @@
   if (!ON_LIST && !ON_RECORD && !ON_BULKOPEN && !window.__nshOrdersTest) return;
 
   const esc = (s) => String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
-  const col = (n, j) => new window.nlobjSearchColumn(n, j || null);
-  const search = (type, filters, cols) => window.nlapiSearchRecord(type, null, filters, cols) || [];
+  // NetSuite lets each page do only about 100 lookups until it's refreshed (1000 units, 10 each),
+  // and a tracker row takes around 10. Copying row after row from a list ran out ("Script Execution
+  // Usage Limit Exceeded", 17/12/2026). So, as in Ship Orders, a hidden NetSuite page does the
+  // lookups once this one runs low, and a new one takes over before that one runs out.
+  let nw = window; // the page doing the lookups (columns have to be made in the same one)
+  let spare = null; // { frame, w }
+  let spareComing = null;
+  const unitsLeft = (w) => {
+    try {
+      return Number(w.nlapiGetContext().getRemainingUsage());
+    } catch (e) {
+      return w === window ? 1000 : 0; // can't tell: use this page, as before
+    }
+  };
+  const bestPage = () => (spare && unitsLeft(spare.w) > unitsLeft(window) ? spare.w : window);
+  const unitsFor = (n) => Math.min(900, 50 + 100 * Math.ceil(n / 40));
+  const EARLY = 450; // the next hidden page is loaded from here on, so a copy seldom waits for it
+  // Waits until there's enough left for n orders. If the hidden page doesn't load, carries on anyway.
+  // early: just gets the next one ready after a copy.
+  function room(n, early) {
+    if (unitsLeft(bestPage()) >= (early ? EARLY : unitsFor(n))) return Promise.resolve();
+    if (!spareComing)
+      spareComing = loadSpare().catch(() => {}).then(() => {
+        spareComing = null;
+      });
+    return spareComing;
+  }
+  async function loadSpare() {
+    const frame = document.createElement("iframe");
+    const stamp = "nshlookups=" + Date.now();
+    frame.style.display = "none";
+    frame.src = "/app/common/search/search.nl?searchtype=Transaction&" + stamp;
+    document.body.appendChild(frame);
+    for (let i = 0; i < 240; i++) {
+      await new Promise((r) => setTimeout(r, 250));
+      try {
+        const w = frame.contentWindow;
+        if (!w.location.search.includes(stamp) || w.document.readyState !== "complete" || !w.nlapiSearchRecord || !(unitsLeft(w) > 0)) continue;
+        const old = spare;
+        spare = { frame, w };
+        if (old) old.frame.remove();
+        return;
+      } catch (e) {}
+    }
+    frame.remove();
+  }
+  const col = (n, j) => new nw.nlobjSearchColumn(n, j || null);
+  const search = (type, filters, cols) => nw.nlapiSearchRecord(type, null, filters, cols) || [];
   // NetSuite gives at most 1000 rows per search and says nothing about the rest (8/12/2026: with 20
   // big orders, two that had a wave looked like they didn't). A full answer = ask again in halves.
   function searchAll(list, run) {
@@ -154,7 +200,7 @@
     }
     // A state typed wrong on an SO is put right, as Ship Orders and the tickets do (10/12/2026).
     if (window.nshTicketCode && window.nshTicketCode.rightStates) {
-      const fix = window.nshTicketCode.rightStates(Object.keys(info).filter((o) => !info[o].isTO).map((o) => info[o]));
+      const fix = window.nshTicketCode.rightStates(Object.keys(info).filter((o) => !info[o].isTO).map((o) => info[o]), nw);
       Object.keys(fix).forEach((o) => (info[o].state = fix[o]));
     }
     const byId = {};
@@ -808,6 +854,7 @@
   // Export for other pages (Pending Orders): the listed orders -> tracker rows / Excel.
   // The export lives on the list page, not a separate paste-in box (24/11/2026).
   function trackerExport(orders, opts) {
+    nw = bestPage();
     const info = details(orders);
     // fromOrder: rows start at the order number (Copy Tracker Row on an order's page, 26/11/2026):
     // CWS from the SO column (no picking date), Retail from the TO column (no DATE or PO).
@@ -816,7 +863,7 @@
     // (ticketcode.js, 8/12/2026; it used to be the customer's most common one). COURIER is the 5th column.
     if (opts && opts.guessCourier && window.nshTicketCode) {
       const ask = orders.filter((o) => info[o] && !info[o].isTO && !info[o].courier);
-      const picked = window.nshTicketCode.couriers(ask.map((o) => ({ order: o, entity: info[o].customerId, state: info[o].state, city: info[o].city, zip: info[o].zip, address: info[o].address, via: info[o].via, viaName: info[o].viaName })));
+      const picked = window.nshTicketCode.couriers(ask.map((o) => ({ order: o, entity: info[o].customerId, state: info[o].state, city: info[o].city, zip: info[o].zip, address: info[o].address, via: info[o].via, viaName: info[o].viaName })), nw);
       cwsAll = cwsAll.map((r) => (r[4] ? r : r.slice(0, 4).concat(picked[r[1]] || "", r.slice(5))));
     }
     // From an order's page, PICK QTY is left empty too (not needed; the cell stays so WAVE lines up).
@@ -882,7 +929,7 @@
       },
     };
   }
-  window.__nshOrderExport = { trackerExport, pageWorkbook };
+  window.__nshOrderExport = { trackerExport, pageWorkbook, room };
 
   // "Copy Tracker Row" on the order's own page, always the last button: the order as one tracker
   // row (CWS columns for an SO, Retail columns for a TO), starting at the order number, whatever

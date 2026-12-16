@@ -1412,8 +1412,9 @@
     const orders = listedOrders();
     if (!orders.length) return alert("Export: no orders showing.");
     document.body.style.cursor = "progress";
-    setTimeout(() => {
+    setTimeout(async () => {
       try {
+        await api.room(orders.length);
         const ex = api.trackerExport(orders, opts);
         fn(ex);
         if (ex.missing.length) alert("Export: not found in NetSuite: " + ex.missing.join(", "));
@@ -2443,7 +2444,8 @@
     view.after(document.createTextNode(view.previousSibling && /\u00a0/.test(view.previousSibling.textContent) ? "\u00a0|\u00a0" : " | "), a);
   }
   let readyRow = null;
-  function copyOneRow(link) {
+  let copyTurn = 0;
+  async function copyOneRow(link) {
     const order = link.dataset.order;
     const api = window.__nshOrderExport;
     if (!api) return alert("Copy: the export tool didn't load. Refresh this page.");
@@ -2455,7 +2457,10 @@
       return say(ex.count);
     }
     const started = Date.now();
+    const turn = ++copyTurn;
     document.body.style.cursor = "progress";
+    await api.room(1);
+    if (turn !== copyTurn) return; // another order's Copy was clicked while this one waited
     setTimeout(() => {
       let ex;
       try {
@@ -2465,6 +2470,7 @@
         return alert("Copy: couldn't get " + order + " from NetSuite.\n\n" + (err.message || (err.getDetails && err.getDetails()) || err));
       }
       document.body.style.cursor = "";
+      api.room(1, true); // gets the next hidden page ready early, so the next Copy needn't wait
       if (!ex.count) return say(0);
       if (Date.now() - started < 4000) {
         ex.copy();
