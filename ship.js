@@ -717,10 +717,21 @@
       // Warehouses : Online (two since 25/11/2026, any number since 27/11/2026): the Online
       // ones are just marked Shipped (Custom, no packages); the warehouse one gets the
       // courier, the packages, the labels and the invoice (its Bill button, as usual).
+      // An order picked in two goes at the same warehouse (18/12/2026, e.g. two fulfilments on two
+      // days, one PLT/CTN in the row): the first one gets the courier, packages and labels and the
+      // others are just marked Shipped (Custom), as with Online. Only when none is shipped yet.
       let ifs = rec.ifs;
       if (ifs.length >= 2 && !row.isTO) {
-        const online = ifs.filter((f) => /online/i.test(f.location || ""));
-        const house = ifs.filter((f) => !/online/i.test(f.location || ""));
+        let online = ifs.filter((f) => /online/i.test(f.location || ""));
+        let house = ifs.filter((f) => !/online/i.test(f.location || ""));
+        const num = (f) => Number(String(f.tranid).replace(/\D/g, "")) || 0;
+        let split = false;
+        if (house.length > 1 && new Set(house.map((f) => f.location || "")).size === 1 && house.every((f) => f.statusRef !== "shipped")) {
+          house = house.slice().sort((x, y) => num(x) - num(y));
+          online = online.concat(house.slice(1));
+          house = house.slice(0, 1);
+          split = true;
+        }
         if (online.length >= 1 && house.length === 1) {
           ifs = house;
           const todo = online.filter((f) => f.statusRef !== "shipped");
@@ -728,12 +739,14 @@
             p.onlineIfs = todo;
             p.onlineIf = todo[0];
           }
-          const names = online.map((f) => f.tranid).join(", ");
-          p.warn.push((online.length + 1) + " fulfilments: " + names + " (Online) " + (todo.length ? (todo.length === online.length ? "" : todo.map((f) => f.tranid).join(", ") + " ") + (todo.length > 1 ? "are" : "is") + " just marked Shipped (Custom, no packages)" : "already Shipped") + "; " + house[0].tranid + " gets the courier, packages, labels and the invoice");
+          const onl = online.filter((f) => /online/i.test(f.location || "")).map((f) => f.tranid);
+          const names = [onl.length ? onl.join(", ") + " (Online)" : "", online.filter((f) => !/online/i.test(f.location || "")).map((f) => f.tranid).join(", ")].filter(Boolean).join(", ");
+          if (split) p.warn.push("Picked in " + (online.filter((f) => !/online/i.test(f.location || "")).length + 1) + " goes at " + (house[0].location || "the warehouse").split(" : ").pop());
+          p.warn.push((online.length + 1) + " fulfilments: " + names + " " + (todo.length ? (todo.length === online.length ? "" : todo.map((f) => f.tranid).join(", ") + " ") + (todo.length > 1 ? "are" : "is") + " just marked Shipped (Custom, no packages)" : "already Shipped") + "; " + house[0].tranid + " gets the courier, packages, labels and the invoice");
         }
       }
       const open = ifs.filter((f) => f.statusRef !== "shipped");
-      if (ifs.length > 1) return out("flag", ifs.length + " item fulfilments not from one warehouse plus Online, do it by hand");
+      if (ifs.length > 1) return out("flag", ifs.length + " item fulfilments, some already shipped or from different warehouses, do it by hand");
       // Store orders only (retail SOP 3): a wave that isn't Complete, or a wave with no item
       // fulfilment yet, gets its Ready pick tasks marked Done first (25/11/2026). SOs: flagged.
       if (!ifs.length && rec.wave) {
@@ -1884,13 +1897,13 @@
       d.shipped = d.labels = true;
       return billAndPrint(p, slot, say, null);
     }
-    // The Online fulfilment of a two-fulfilment order: just Shipped (Custom) first.
+    // The Online fulfilments, or the other ones of an order picked in two goes: just Shipped (Custom) first.
     const onlineIfs = p.onlineIfs || (p.onlineIf ? [p.onlineIf] : []);
     const dryOnline = [];
     for (const oif of onlineIfs) {
       if (d["online_" + oif.id] || (oif === p.onlineIf && d.onlineDone)) continue;
       const r = await shipAsCustom(oif, dry, say, slot);
-      if (dry) dryOnline.push(oif.tranid + ": " + r.status + ", " + r.method);
+      if (dry) dryOnline.push((/online/i.test(oif.location || "") ? "Online fulfilment " : "Fulfilment ") + oif.tranid + ": " + r.status + ", " + r.method);
       else d["online_" + oif.id] = true;
     }
     if (dry && dryOnline.length) p.dryOnline = dryOnline.join("; ");
@@ -3385,7 +3398,7 @@
         await freshLookups(500);
         p.result = await runOrder(p, dry, say, slot);
         p.note = p.result === "dry"
-          ? "Dry run OK: " + p.dryResult.status + ", " + p.dryResult.method + (p.dryResult.carrier ? " (" + p.dryResult.carrier + ")" : "") + ", " + p.dryResult.packages + " packages, " + p.dryResult.weight + " kg." + (p.dryOnline ? " Online fulfilment" + (p.dryOnline.includes(";") ? "s " : " ") + p.dryOnline + "." : "") + " Not saved."
+          ? "Dry run OK: " + p.dryResult.status + ", " + p.dryResult.method + (p.dryResult.carrier ? " (" + p.dryResult.carrier + ")" : "") + ", " + p.dryResult.packages + " packages, " + p.dryResult.weight + " kg." + (p.dryOnline ? " " + p.dryOnline + "." : "") + " Not saved."
           : "Done" + (p.noBill ? ", not billed (no Bill button on the order), packing slip printed" : "") + (p.listAfter ? ", now " + p.listAfter : "");
         const changed = changedWords(p);
         if (changed) p.note += (p.note.endsWith(".") ? " " : ". ") + "Changed: " + changed;
