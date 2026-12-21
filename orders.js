@@ -962,13 +962,17 @@
       } catch (e) {}
     }
     if (!/^(SO|TO)\d+$/.test(tranid)) return;
-    // Looks like an ordinary button (not the blue one), and goes after the last one.
+    // Looks like an ordinary button (not the blue one), and goes after the last one. NetSuite
+    // marks its blue button with "pgBntB" on the button's row (21/12/2026: Edit is blue on a TO,
+    // so the copy came out blue); if every button is blue, the copy drops that mark.
     const tables = topButtons();
-    const like = tables.find((t) => !/primary/i.test(t.className + (t.querySelector("input") || {}).className));
+    const blue = (t) => /primary|pgBntB/i.test(t.className + " " + (t.querySelector("input") || {}).className + " " + [...t.querySelectorAll("tr,td,span")].map((e) => e.className).join(" "));
+    const like = tables.find((t) => !blue(t)) || tables[0];
     const cell = like && like.parentElement;
     if (!cell) return;
     const mine = cell.cloneNode(true);
     [mine, ...mine.querySelectorAll("*")].forEach((e) => {
+      if (e.classList) e.classList.remove("pgBntB");
       e.removeAttribute("id");
       [...e.attributes].forEach((a) => /^on/.test(a.name) && e.removeAttribute(a.name));
     });

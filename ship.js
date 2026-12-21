@@ -1366,7 +1366,8 @@
       .filter(Boolean)
       .map((w) => WORD_FIX[w] || w)
       .join(" ");
-  function chillCheck(city, zip, state, find) {
+  // street: the address lines and addressee, for the airport rule below.
+  function chillCheck(city, zip, state, find, street) {
     if (!city || !zip) return { stop: "the address has no " + (city ? "postcode" : "suburb") + ". Fix the address by hand" };
     const key = suburbKey(city);
     const byPostcode = find("postcode", zip);
@@ -1375,6 +1376,13 @@
     // spelling differences like Mt -> Mount or Saint -> St.
     const sameWords = (a, b) => String(a).toUpperCase().replace(/\s+/g, " ").trim() === String(b).toUpperCase().replace(/\s+/g, " ").trim();
     if (pair) return sameWords(pair.suburb, city) ? { city } : { city: pair.suburb };
+    // Airports (21/12/2026, e.g. "T2 Landside Loading Dock, Arrivals Drive, MELBOURNE 3045"): an
+    // address at a terminal whose postcode has one "... Airport" suburb on the list gets that
+    // suburb, even though the city's own suburb is in another zone.
+    if (/\bairport\b|\bterminal\b|\bT[1-4]\b|\barrivals?\b|\bdepartures?\b/i.test(String(street || ""))) {
+      const air = find("postcode", zip).filter((r) => (!state || r.state === state) && /\bairport\s*$/i.test(r.suburb));
+      if (air.length === 1) return { city: air[0].suburb };
+    }
     // The suburb as written, and as the list would write it (Mt -> Mount, Saint -> St).
     const tries = [...new Set([city, key.replace(/\b\w+/g, (w) => w[0] + w.slice(1).toLowerCase())])];
     let bySuburb = [];
@@ -1671,7 +1679,8 @@
     }
     // Chill orders: suburb + postcode must be a pair on Ready Freight's Chill list.
     if (chill && country === "AU") {
-      const res = chillCheck(city, zip, code || stateCodeOf(state) || stateFromPostcode(zip), chillFind);
+      const street = ["addressee", "addr1", "addr2", "addr3"].map((f) => s.getFieldValue(f) || "").join(" ");
+      const res = chillCheck(city, zip, code || stateCodeOf(state) || stateFromPostcode(zip), chillFind, street);
       if (res.stop) {
         s.cancel();
         throw step(where, res.stop);

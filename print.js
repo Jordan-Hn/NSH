@@ -255,6 +255,39 @@
     return info;
   }
 
+  // Wave numbers (21/12/2026): a 5 or 6 digit number on a plain line (not a tracker row, whose
+  // WAVE column is left alone) is swapped for every order on that wave, in the wave's own order,
+  // so the tickets print wave by wave. Returns { text, found: { wave: [orders] }, missing: [wave] },
+  // or null if NetSuite can't be asked.
+  function wavesToOrders(text) {
+    const lines = String(text).split(/\r?\n/);
+    const isWave = (t) => /^\d{5,6}$/.test(t);
+    const waves = [...new Set(lines.filter((l) => !/\t/.test(l)).flatMap((l) => l.split(/[\s,;]+/)).filter(isWave))];
+    const found = {};
+    if (!waves.length) return { text, found, missing: [] };
+    if (typeof window.nlapiSearchRecord !== "function") return null;
+    const col = (n, j, s) => new window.nlobjSearchColumn(n, j || null, s || null);
+    const seen = {};
+    for (let i = 0; i < waves.length; i += 10) {
+      searchAll(waves.slice(i, i + 10), (some) => {
+        const any = [];
+        some.forEach((w, j) => {
+          if (j) any.push("OR");
+          any.push(["numbertext", "is", w]);
+        });
+        return window.nlapiSearchRecord("transaction", null, [["type", "anyof", "Wave"], "AND", ["mainline", "is", "F"], "AND", ["appliedtotransaction", "noneof", "@NONE@"], "AND", any], [col("tranid", null, "group"), col("tranid", "appliedtotransaction", "group"), col("line", null, "min")]);
+      }).forEach((r) => {
+        const w = String(r.getValue("tranid", null, "group"));
+        const o = String(r.getValue("tranid", "appliedtotransaction", "group")).toUpperCase();
+        if (!waves.includes(w) || !/^(SO|TO)\d+$/.test(o)) return;
+        (seen[w] = seen[w] || []).push({ o, line: Number(r.getValue("line", null, "min")) || 0 });
+      });
+    }
+    Object.keys(seen).forEach((w) => (found[w] = seen[w].sort((a, b) => a.line - b.line).map((x) => x.o).filter((o, k, a) => a.indexOf(o) === k)));
+    const swapped = lines.map((l) => (/\t/.test(l) ? l : l.split(/([\s,;]+)/).map((t) => (isWave(t) && found[t] ? found[t].join("\n") : t)).join(""))).join("\n");
+    return { text: swapped, found, missing: waves.filter((w) => !found[w]) };
+  }
+
   // NetSuite gives at most 1000 rows per search and says nothing about the rest (8/12/2026: with 20
   // big orders, two that had a wave looked like they didn't). A full answer = ask again in halves.
   function searchAll(list, run) {
@@ -501,8 +534,47 @@
       panel.querySelector(".nsh-fg-title").onclick = () => panel.classList.toggle("nsh-collapsed");
       const anchor = document.querySelector(".uir-page-title") || document.body.firstChild;
       anchor.parentNode.insertBefore(panel, anchor.nextSibling);
+      foldTicketForm(panel);
     }
     return panel;
+  }
+
+  // NetSuite's own ticket page (its Print buttons, filters and order list) folds away under a
+  // grey "NetSuite Ticket List" bar after our panel, as on Ship Orders (21/12/2026). Folded by
+  // default; remembered in this browser.
+  function foldTicketForm(panel) {
+    if (document.getElementById("nsh-tf-fold")) return;
+    const header = panel.parentNode;
+    const form = header && header.parentNode;
+    if (!form) return;
+    const shown = (el) => !/^nsh-/.test(el.id) && !["INPUT", "SCRIPT", "STYLE", "IFRAME"].includes(el.tagName) && getComputedStyle(el).display !== "none";
+    const parts = [];
+    [panel, header, form].forEach((start) => {
+      for (let el = start.nextElementSibling; el; el = el.nextElementSibling) if (shown(el)) parts.push(el);
+    });
+    if (!parts.length) return;
+    const bar = document.createElement("div");
+    bar.id = "nsh-tf-fold";
+    bar.className = "nsh-wave-panel nsh-wc-fold";
+    bar.innerHTML = '<div class="nsh-fg-title" role="button"><span class="nsh-chevron"></span><span class="nsh-fg-text">NetSuite Ticket List</span></div>';
+    panel.after(bar);
+    const set = (folded) => {
+      bar.classList.toggle("nsh-collapsed", folded);
+      bar.querySelector(".nsh-fg-title").setAttribute("aria-expanded", String(!folded));
+      parts.forEach((el) => el.classList.toggle("nsh-wc-folded", folded));
+    };
+    let folded = true;
+    try {
+      folded = localStorage.getItem("nshTicketFormFolded") !== "0";
+    } catch (e) {}
+    set(folded);
+    bar.querySelector(".nsh-fg-title").onclick = () => {
+      folded = !folded;
+      set(folded);
+      try {
+        localStorage.setItem("nshTicketFormFolded", folded ? "1" : "0");
+      } catch (e) {}
+    };
   }
   function fill(title, html) {
     const panel = getPanel();
@@ -656,15 +728,20 @@
     let conv = null;
     try {
       conv = posToTOs(text);
-    } catch (err) {}
+      const wv = conv && wavesToOrders(conv.text);
+      if (conv) conv = wv ? Object.assign(conv, { text: wv.text, waveMissing: wv.missing }) : null;
+    } catch (err) {
+      conv = null;
+    }
     if (!conv) {
-      alert("Ticket Printing: couldn't look the store POs up in NetSuite. Refresh the page and try again.");
+      alert("Ticket Printing: couldn't look the store POs or waves up in NetSuite. Refresh the page and try again.");
       return;
     }
     const parsed = parseOrders(conv.text);
-    parsed.bad = parsed.bad.filter((t) => !conv.missing.includes(t));
+    parsed.bad = parsed.bad.filter((t) => !conv.missing.includes(t) && !conv.waveMissing.includes(t));
     if (!parsed.good.length) {
-      box.innerHTML = '<p class="nsh-wave-warn">No TO or SO numbers found' + (conv.missing.length ? " (no TO found for " + conv.missing.map(esc).join(", ") + ")" : "") + ".</p>";
+      const why = [conv.missing.length ? "no TO found for " + conv.missing.map(esc).join(", ") : "", conv.waveMissing.length ? "no orders found on wave " + conv.waveMissing.map(esc).join(", ") : ""].filter(Boolean).join("; ");
+      box.innerHTML = '<p class="nsh-wave-warn">No TO or SO numbers found' + (why ? " (" + why + ")" : "") + ".</p>";
       return;
     }
     btn.disabled = true;
@@ -705,6 +782,7 @@
       if (missing.length) warnings.push("Not found in NetSuite (skipped):\n  " + missing.join("\n  "));
       if (parsed.bad.length) warnings.push("Not a TO or SO number (ignored):\n  " + parsed.bad.join("\n  "));
       if (conv.missing.length) warnings.push("Store PO with no TO in NetSuite (skipped):\n  " + conv.missing.join("\n  "));
+      if (conv.waveMissing.length) warnings.push("Wave with no orders in NetSuite (skipped):\n  " + conv.waveMissing.join("\n  "));
       if (warnings.length) alert("Check your list before you print.\n\n" + warnings.join("\n\n"));
 
       const ticked = new Set(toPrint);
@@ -759,6 +837,7 @@
             : '<p class="nsh-wave-warn">None of these can be printed.</p>') +
           (missing.length && !toPrint.length ? '<p class="nsh-wave-warn">Not found in NetSuite: ' + missing.map(esc).join(", ") + "</p>" : "") +
           (conv.missing.length ? '<p class="nsh-wave-warn">No TO in NetSuite for PO: ' + conv.missing.map(esc).join(", ") + "</p>" : "") +
+          (conv.waveMissing.length ? '<p class="nsh-wave-warn">No orders in NetSuite on wave: ' + conv.waveMissing.map(esc).join(", ") + "</p>" : "") +
           (parsed.bad.length ? '<p class="nsh-wave-warn">Ignored: ' + parsed.bad.map(esc).join(", ") + "</p>" : "") +
           (toPrint.length
             ? '<div class="nsh-wave-actions"><button type="button" class="nsh-primary" id="nsh-print-go"' + (list.length ? "" : " disabled") + ">Print " +
@@ -1029,7 +1108,7 @@
 
   // Test hook (only when a test sets it up before this script runs).
   if (window.__nshPrintTest) {
-    Object.assign(window.__nshPrintTest, { parseOrders, courierCode, buildStamps, stateCode, stampText, checkList, renderInput, build, waveLines, drawStamps, stampRules, DEFAULT_STAMPS, mergePdfs, shipToBox });
+    Object.assign(window.__nshPrintTest, { parseOrders, wavesToOrders, courierCode, buildStamps, stateCode, stampText, checkList, renderInput, build, waveLines, drawStamps, stampRules, DEFAULT_STAMPS, mergePdfs, shipToBox });
     return;
   }
 
