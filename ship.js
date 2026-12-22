@@ -614,11 +614,11 @@
     const info = {};
     for (let i = 0; i < orders.length; i += 40) {
       const chunk = orders.slice(i, i + 40);
-      search("salesorder", [anyTranid(chunk), "AND", ["mainline", "is", "T"]], [col("tranid"), col("entity"), col("statusref"), col("shipmethod"), col("shipstate"), col("shipaddress"), col("shipcity"), col("shipzip")]).forEach((r) => {
+      search("salesorder", [anyTranid(chunk), "AND", ["mainline", "is", "T"]], [col("tranid"), col("entity"), col("statusref"), col("shipmethod"), col("shipstate"), col("shipaddress"), col("shipaddress1"), col("shipcity"), col("shipzip")]).forEach((r) => {
         const o = String(r.getValue("tranid")).toUpperCase();
         if (!chunk.includes(o)) return;
         // state: the ship-to state, for rows pasted without one (2/12/2026).
-        info[o] = { id: r.getId(), customer: r.getText("entity"), customerId: r.getValue("entity") || "", shipViaId: r.getValue("shipmethod") || "", state: stateCodeOf(r.getValue("shipstate")), shipTo: { address: r.getValue("shipaddress") || "", city: r.getValue("shipcity") || "", zip: r.getValue("shipzip") || "" }, status: r.getText("statusref"), statusRef: r.getValue("statusref"), shipVia: r.getText("shipmethod"), ifs: [], invoices: [], short: [], wave: "", waveStatus: "" };
+        info[o] = { id: r.getId(), customer: r.getText("entity"), customerId: r.getValue("entity") || "", shipViaId: r.getValue("shipmethod") || "", state: stateCodeOf(r.getValue("shipstate")), shipTo: { address: r.getValue("shipaddress") || "", line: r.getValue("shipaddress1") || "", city: r.getValue("shipcity") || "", zip: r.getValue("shipzip") || "" }, status: r.getText("statusref"), statusRef: r.getValue("statusref"), shipVia: r.getText("shipmethod"), ifs: [], invoices: [], short: [], wave: "", waveStatus: "" };
       });
     }
     // Transfer orders: the "customer" is the store (the TO's To Location).
@@ -830,6 +830,14 @@
     p.warn.push("Joined with " + p.row.joinedTo + ": " + (f.statusRef === "shipped" ? "already Shipped, gets billed" : "just marked Shipped (Custom, no packages) and billed"));
     return out("ship", "");
   }
+  // A ready row's notes on the Check List: a customer that doesn't match comes first, on its own
+  // line in bold orange, so it isn't missed (23/12/2026).
+  const CUSTOMER_NOTE = /^(Customer in NetSuite is|Different customers in NetSuite)/;
+  function notesHtml(p) {
+    const loud = p.warn.filter((w) => CUSTOMER_NOTE.test(w));
+    const rest = (p.picked ? ["No courier pasted, check the method"] : []).concat(p.warn.filter((w) => !CUSTOMER_NOTE.test(w)));
+    return loud.map((w) => '<span class="nsh-ship-loud">' + esc(w) + "</span>").join("") + esc(rest.join("; ") || (loud.length ? "" : "Ready"));
+  }
   // Joined orders all ship, or none of them does.
   function pairJoined(plans, info) {
     plans.forEach((top) => {
@@ -845,19 +853,25 @@
       const stopRest = (x, why) => all.forEach((y) => y !== x && y.action === "ship" && stop(y, "Joined with " + x.row.so + ", " + why));
       const a = info[top.row.so];
       const odd = others.filter((x) => a && info[x.row.so] && String(info[x.row.so].customerId) !== String(a.customerId));
-      if (odd.length) {
-        all.forEach((x) => {
-          const names = (odd.includes(x) ? [top] : odd).map((y) => y.row.so);
-          stop(x, "Joined with " + names.join(", ") + (names.length > 1 ? ", which are" : ", which is") + " a different customer in NetSuite: do it by hand");
-        });
-        return;
-      }
       const waiting = (x) => x.action === "skip" && !x.done;
       const bad = all.find((x) => x.action === "flag");
       const late = others.find(waiting);
       if (bad) stopRest(bad, "which needs a look (" + bad.why + "): " + byHand);
       else if (waiting(top)) others.forEach((x) => x.action === "ship" && Object.assign(x, { action: "skip", why: "Joined with " + top.row.so + ", which isn't ready (" + top.why + ")", warn: [] }));
       else if (late) stopRest(late, "which isn't ready (" + late.why + ")");
+      // Different customers in NetSuite: a warning, not a stop (23/12/2026). It names them, and
+      // where the label goes, since the whole group travels on the top order's.
+      const first = odd.length && all.find((x) => x.action === "ship");
+      if (first) {
+        const by = {};
+        all.forEach((x) => {
+          const r = info[x.row.so];
+          if (r) (by[r.customerId] = by[r.customerId] || { name: r.customer, sos: [] }).sos.push(x.row.so);
+        });
+        const to = first === top && !/click/i.test((top.method && top.method.name) || "") && a.shipTo && a.shipTo.line;
+        first.warn = first.warn.filter((w) => !CUSTOMER_NOTE.test(w)); // said below with the rest
+        first.warn.push("Different customers in NetSuite: " + Object.values(by).map((c) => c.name + " (" + c.sos.join(", ") + ")").join(" and ") + (to ? ". The label goes to " + to : ""));
+      }
     });
     return plans;
   }
@@ -2922,7 +2936,9 @@
               ? esc(p.why === "Courier not recognised" ? "Pick the courier" : "No PLT/CTN: type how many and pick CTN or PLT") + "</span><span>"
               : p.done
               ? "Already done"
-              : esc(p.action === "ship" ? ((p.picked ? ["No courier pasted, check the method"] : []).concat(p.warn).join("; ") || "Ready") : (p.action === "flag" ? "Not shipped: " : "Skipped: ") + p.why)) + "</span>" +
+              : p.action === "ship"
+              ? notesHtml(p)
+              : esc((p.action === "flag" ? "Not shipped: " : "Skipped: ") + p.why)) + "</span>" +
             // Unjoin, in case orders were joined by mistake; Join again puts them back. On the top
             // order it's for all of them, on the others just that one.
             (p.row.joinedWith || p.row.joinedTo
@@ -3538,7 +3554,7 @@
   // ---------- start ----------
 
   if (window.__nshShipTest) {
-    Object.assign(window.__nshShipTest, { joinPairs, pkgParts, pkgWrite, pkgPicker, pkgValue, unjoined, mergedPairs, mergedFromHtml, useMergeInfo, unquoteCells, pairJoined, billAndPrint, changedWords, noteHtml, shortName, fitPhone, fitLines, fitToCourier, limitsOf, courierOfMethod, parseRows, methodFor, sleeveCode, pkgFor, sameCustomer, plan, pasteBack, family, stateFromPostcode, badState, stateCodeOf, fixState, openPage, nextLoad, formReady, readFulfilment, saveFulfilment, waitConnote, runOrder, shipAsCustom, billInBackgroundTab, canFill, filledLine, planList, rightState, followState, courierBlank, useMethod, queuePrint, flushPrints, mergeForManual, restoreJob, leftToDo, chillCheck, suburbKey });
+    Object.assign(window.__nshShipTest, { joinPairs, pkgParts, pkgWrite, pkgPicker, pkgValue, unjoined, mergedPairs, mergedFromHtml, useMergeInfo, unquoteCells, pairJoined, notesHtml, billAndPrint, changedWords, noteHtml, shortName, fitPhone, fitLines, fitToCourier, limitsOf, courierOfMethod, parseRows, methodFor, sleeveCode, pkgFor, sameCustomer, plan, pasteBack, family, stateFromPostcode, badState, stateCodeOf, fixState, openPage, nextLoad, formReady, readFulfilment, saveFulfilment, waitConnote, runOrder, shipAsCustom, billInBackgroundTab, canFill, filledLine, planList, rightState, followState, courierBlank, useMethod, queuePrint, flushPrints, mergeForManual, restoreJob, leftToDo, chillCheck, suburbKey });
     return;
   }
   // For checking the suburb/postcode rules against the live Chill list (read-only).

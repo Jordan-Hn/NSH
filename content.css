@@ -139,6 +139,12 @@
 .nsh-wave-warn {
   color: #b45309;
 }
+/* Ship Orders: the customer in NetSuite isn't the tracker's (23/12/2026). */
+.nsh-ship-loud {
+  display: block;
+  color: #b45309;
+  font-weight: 700;
+}
 .nsh-wave-hint {
   color: #6f6f6f;
   font-size: 12px;
