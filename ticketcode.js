@@ -7,6 +7,7 @@
 //      and so is a ship-to that says so, e.g. "Pick-up" or "Click & Collect" (11/12/2026).
 //   1. the order's Ship Via, when it names a courier. Most orders only have a price there
 //      ("$32 Freight", "No charge"), which says nothing about the courier.
+//   1b. the order's memo, when it asks for a pickup or StarTrack (23/12/2026); see readMemo.
 //   2. what the customer's past shipments mostly went on. Samples accounts send to all sorts of
 //      people, so only their shipments to the same postcode count (9/12/2026).
 //   3. Chill, so the ship-to state. A state that disagrees with the suburb and postcode is
@@ -262,8 +263,58 @@
     return !!a && PICKUP_WORDS.some((re) => re.test(a));
   }
 
+  // ---------- the order's memo (23/12/2026) ----------
+  // Checked against how two years of orders really shipped, where Ship Via didn't say. Pickup:
+  // right 48 of 48 and, on the year the rules weren't written from, 41 of 42 (14 without it).
+  // StarTrack: 11 of 13, but only 8 of 20 on the other year, so it's picked and always said on
+  // the Check List. Chill and Freeway had too few to go on, so they only warn (act = false).
+  // Customer notes were tried and left out: many are out of date (85 of 98 right without, 65 with).
+  // A bare "ST" has to be asked for ("via ST", "ST express"), as it's also Street and Saint.
+  const MEMO_ST = /star\s*track|\bstp\b|\bste\b|\b(?:via|with|w\/|ship|send|sent|shipped)\s+st\b(?!\s*(?:kilda|james|john|leonards|marys|peters|lucia|helena|ives|georges|albans)\b)|\bst\s+(?:over\s*night|express|road\s+express|premium|shipping|only|please|pls)\b|\b(?:express|over\s*night)\s*-?\s*st\b|^st$/i;
+  const MEMO_PU = /\bpick(?:ed)?[\s-]*up\b|\bclick\s*(?:&|and|n)?\s*collect\b|\bto\s+(?:be\s+)?collect(?:ed)?\b|\bself[\s-]?collect/i;
+  const MEMO_NIGHT = /\bover\s*night\b|\bnext\s*day\b/i;
+  const MEMO_NO_CHILL = /\b(?:no|not|never|don'?t|cannot|can'?t)\s+(?:be\s+)?(?:send|sent|ship|shipped|use|go)?\s*(?:via|with|by|on)?\s*chill\b|\bchill\b[^.]{0,20}?\b(?:does\s*n[o']?t|doesn'?t|do\s+not|cannot|can'?t|won'?t|will\s+not)\s+(?:service|deliver|go)/i;
+  // -> { code, st, multi, noChill, act, words } or null
+  function readMemo(text) {
+    const s = String(text || "").replace(/&amp;/gi, "&").replace(/[\u2018\u2019]/g, "'").replace(/\s+/g, " ").trim();
+    if (!s || /\btest\s+order\b/i.test(s)) return null;
+    // Multidrops go out on other orders: the courier in their memo isn't this order's.
+    if (/\bmulti[\s-]*drop/i.test(s)) return { multi: true, act: true, words: "MULTIDROP" };
+    if (/\bdhl\b|\baus(?:tralia)?\s*post\b/i.test(s)) return null;
+    const st = MEMO_ST.test(s);
+    if (!st && MEMO_PU.test(s)) return { code: "PU", act: true, words: "a pickup" };
+    if (st || MEMO_NIGHT.test(s)) {
+      const night = MEMO_NIGHT.test(s) && !/\bnot\s+(?:over\s*night|next\s*day)\b/i.test(s);
+      const type = night ? "STP" : /\broad\s*express\b|\bste\b/i.test(s) ? "STE" : /\bpremium\b|\bstp\b/i.test(s) ? "STP" : /\bexpress\b/i.test(s) ? "STE" : "";
+      return { code: "ST", st: type, night, act: true, words: night ? "StarTrack overnight" : "StarTrack" };
+    }
+    if (/\bfreeway\b/i.test(s)) return { code: "FW", act: false, words: "Freeway" };
+    if (MEMO_NO_CHILL.test(s)) return { noChill: true, act: false, words: "no Chill" };
+    if (/\bchill\b/i.test(s) && !/\bnot\s+require\s+chill|\brequires?\s+no\s+chill/i.test(s)) return { code: "CHILL", act: false, words: "Chill" };
+    return null;
+  }
+  // { order: what its memo asks for }
+  function memos(list) {
+    const out = {};
+    const sos = [...new Set(list.map((x) => String(x.order || "").toUpperCase()).filter((o) => /^SO\d+$/.test(o)))];
+    for (let i = 0; i < sos.length; i += 100)
+      (nw.nlapiSearchRecord("salesorder", null, [anyIs("tranid", sos.slice(i, i + 100)), "AND", ["mainline", "is", "T"], "AND", ["memo", "isnotempty", ""]], [col("tranid"), col("memo")]) || []).forEach((r) => {
+        const m = readMemo(r.getValue("memo"));
+        if (m) out[String(r.getValue("tranid")).toUpperCase()] = m;
+      });
+    return out;
+  }
+  // Said on the Check List: StarTrack came from the memo, or the memo asks for something else
+  // than what was picked. "" = fine.
+  function memoSay(m, p) {
+    if (!m || m.multi) return "";
+    if (p.from === "memo" && p.code === "ST") return m.words + " picked from the memo";
+    const off = m.noChill ? p.code === "CHILL" : m.code !== p.code || (m.night && p.st === "STE");
+    return off ? "Memo asks for " + m.words : "";
+  }
+
   // list = [{ order, entity, state (VIC...), city, zip, address, via (id), viaName }]
-  // -> { order: { code (CHILL, ST, FW, PU...), from, st } }
+  // -> { order: { code (CHILL, ST, FW, PU...), from, st, multi, say } }
   // A look-up that fails is skipped, so it falls back to the next best thing.
   function decide(all) {
     const out = {};
@@ -289,6 +340,7 @@
       half: Math.max(0, Number(setting("waveGuessRecent", 90)) || 0),
       samePlace: setting("waveGuessPlace", true) !== false,
     };
+    const memo = setting("waveGuess", true) ? attempt("memos", () => memos(list)) : {};
     // Ship Via settles it, unless it's Chill: the address might need the usual other courier.
     const ask = list.filter((x) => x.entity && (!via[x.order] || via[x.order] === "CHILL"));
     const hist = setting("waveGuess", true) && ask.length ? attempt("past shipments", () => history([...new Set(ask.map((x) => x.entity))])) : {};
@@ -298,8 +350,10 @@
     };
     const pick = {};
     list.forEach((x) => {
-      const g = via[x.order] ? null : pickGuess(pastOf(x), Object.assign({ zip: x.zip }, opts));
-      pick[x.order] = via[x.order] ? { code: via[x.order], from: "via" } : g ? { code: g.code, from: "past" } : { code: "CHILL", from: "state" };
+      const m = memo[x.order];
+      const asked = !via[x.order] && m && m.act && m.code;
+      const g = via[x.order] || asked ? null : pickGuess(pastOf(x), Object.assign({ zip: x.zip }, opts));
+      pick[x.order] = via[x.order] ? { code: via[x.order], from: "via" } : asked ? { code: m.code, from: "memo" } : g ? { code: g.code, from: "past" } : { code: "CHILL", from: "state" };
     });
     const chilled = list.filter((x) => pick[x.order].code === "CHILL");
     const cant = chilled.length ? attempt("Chill's list", () => noChill(chilled)) : {};
@@ -310,10 +364,14 @@
         p = { code: other ? other.code : "ST", from: "nochill" };
       }
       out[x.order] = p;
-      if (p.code !== "ST") return;
-      // Which StarTrack: Ship Via's, else the customer's usual one, else Road Express.
-      const past = (hist[x.entity] || []).filter((h) => h.st).map((h) => ({ code: h.st, day: h.day, zip: h.zip }));
-      p.st = stType(x.viaName) || (pickGuess(past, { half: opts.half }) || {}).code || "STE";
+      const m = memo[x.order];
+      if (m && m.multi) p.multi = true;
+      if (p.code === "ST") {
+        // Which StarTrack: Ship Via's, else the memo's, else the customer's usual one, else Road Express.
+        const past = (hist[x.entity] || []).filter((h) => h.st).map((h) => ({ code: h.st, day: h.day, zip: h.zip }));
+        p.st = stType(x.viaName) || (m && m.st) || (pickGuess(past, { half: opts.half }) || {}).code || "STE";
+      }
+      p.say = memoSay(m, p);
     });
     return out;
   }
@@ -326,13 +384,14 @@
       const p = got[x.order];
       // A corrected state goes on the ticket the way the tools write states (ACT as NSW).
       const state = x.stateWas ? (x.state === "ACT" ? "NSW" : x.state) : x.state;
-      const code = p && (p.code === "CHILL" ? state || "" : p.code);
-      if (code) out[x.order] = { code, from: p.from };
+      const code = p && (p.multi ? "MULTIDROP" : p.code === "CHILL" ? state || "" : p.code);
+      if (code) out[x.order] = { code, from: p.multi ? "memo" : p.from, say: p.say || "" };
     });
     return out;
   }
   // The tracker's COURIER for the same pick: { order: "CHILL" | "STE" | "STP" | "FW" | "PICKUP" | own code }
-  function couriers(list, page) {
+  // says (optional) is filled with { order: "Memo asks for ..." } where the memo disagrees.
+  function couriers(list, page, says) {
     let got;
     try {
       nw = page || window;
@@ -341,9 +400,10 @@
       nw = window;
     }
     const out = {};
+    if (says) Object.keys(got).forEach((o) => got[o].say && (says[o] = got[o].say));
     Object.keys(got).forEach((o) => (out[o] = got[o].code === "PU" ? "PICKUP" : got[o].code === "ST" ? got[o].st : got[o].code));
     return out;
   }
 
-  window.nshTicketCode = { codes, couriers, pickGuess, methodCodes, viaCode, atWarehouse, saysPickup, rightStates };
+  window.nshTicketCode = { codes, couriers, pickGuess, methodCodes, viaCode, atWarehouse, saysPickup, rightStates, readMemo };
 })();

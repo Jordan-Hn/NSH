@@ -757,7 +757,10 @@
       try {
         const bare = Object.keys(info || {}).filter((o) => o.startsWith("SO") && !(parsed.rows[o] && courierCode(parsed.rows[o])));
         const picked = window.nshTicketCode ? window.nshTicketCode.codes(bare.map((o) => info[o].codeFor)) : {};
-        bare.forEach((o) => (info[o].code = (picked[o] || {}).code || ""));
+        bare.forEach((o) => {
+          info[o].code = (picked[o] || {}).code || "";
+          info[o].memoSay = (picked[o] || {}).say || "";
+        });
       } catch (err) {
         console.warn("[NetSuite Helper] ticket codes skipped", err);
       }
@@ -778,6 +781,8 @@
       const warnings = [];
       if (noWave.length) warnings.push("No wave yet (ticket stamped NO WAVE):\n  " + noWave.join("\n  "));
       if (badRow.length) warnings.push("Couldn't read the courier/state from the row (check the Code):\n  " + badRow.join("\n  "));
+      const says = toPrint.filter((o) => info[o].memoSay); // the order's memo (23/12/2026)
+      if (says.length) warnings.push("Check the Code:\n" + says.map((o) => "  " + o + ": " + info[o].memoSay).join("\n"));
       if (parsed.dupes.length) warnings.push("Listed more than once (printed once, in its first spot):\n  " + parsed.dupes.join("\n  "));
       if (missing.length) warnings.push("Not found in NetSuite (skipped):\n  " + missing.join("\n  "));
       if (parsed.bad.length) warnings.push("Not a TO or SO number (ignored):\n  " + parsed.bad.join("\n  "));

@@ -2704,6 +2704,7 @@
   // No courier pasted: the one Bulk Waves, Bulk Print and the tracker rows would pick
   // (ticketcode.js, 9/12/2026). Kept per order, so checking the list again never changes it.
   const courierPicks = {};
+  const courierSays = {}; // where the order's memo asks for something else (23/12/2026)
   // Joined orders split up on the Check List ("top|other"), kept with the saved job (12/12/2026).
   const unjoined = new Set();
   const joinPairs = (row) => (row.joinedWith ? row.joinedWith.map((so) => row.so + "|" + so) : [row.joinedTo + "|" + row.so]);
@@ -2713,7 +2714,7 @@
       let got = {};
       try {
         if (window.nshTicketCode)
-          got = window.nshTicketCode.couriers(ask.map((p) => Object.assign({ order: p.row.so, entity: p.rec.customerId, state: p.rec.state, via: p.rec.shipViaId, viaName: p.rec.shipVia }, p.rec.shipTo)), ns());
+          got = window.nshTicketCode.couriers(ask.map((p) => Object.assign({ order: p.row.so, entity: p.rec.customerId, state: p.rec.state, via: p.rec.shipViaId, viaName: p.rec.shipVia }, p.rec.shipTo)), ns(), courierSays);
       } catch (e) {
         console.warn("[NetSuite Helper] couriers not picked", e);
       }
@@ -2780,6 +2781,7 @@
       if (!courierBlank(p.row)) return Object.assign(p, { pick: "" });
       const q = plan([withCourier(p.row, p.pick)], info)[0];
       if (badCourier(q)) return Object.assign(p, { pick: "" });
+      if (courierSays[p.row.so] && q.warn) q.warn.push(courierSays[p.row.so]);
       return Object.assign(q, { picked: p.pick });
     });
   }

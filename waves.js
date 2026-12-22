@@ -1698,6 +1698,8 @@
         if (missing.length) warnings.push("Not found in NetSuite (will be skipped):\n  " + missing.join("\n  "));
         if (parsed.bad.length) warnings.push("Not a TO or SO number (ignored):\n  " + parsed.bad.join("\n  "));
         if (conv.missing.length) warnings.push("Store PO with no TO in NetSuite (skipped):\n  " + conv.missing.join("\n  "));
+        const says = parsed.good.filter((o) => ((found.guess || {})[o] || {}).say); // the order's memo (23/12/2026)
+        if (says.length) warnings.push("Check the code:\n" + says.map((o) => "  " + o + ": " + found.guess[o].say).join("\n"));
         // Stock split between two warehouses (e.g. KBH and Online): a wave covers one warehouse, so
         // these get no wave, only their picking ticket (8/12/2026). Ticking Wave still works.
         const loc = found.loc || {};
