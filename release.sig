@@ -1,5 +1,5 @@
 {
-    "version":  "0.32.111",
+    "version":  "0.32.112",
     "files":  [
                   {
                       "path":  "autobill.js",
@@ -295,7 +295,7 @@
                   },
                   {
                       "path":  "manifest.json",
-                      "sha256":  "145F51A28CF1B6AFD7323931C2BA0CED3BD0F6EA8F9D39B23779518E871AC11A"
+                      "sha256":  "62CB482BEE3E828F7AD9A0DF9059F60840ED96E4D264F36E16EB1E27DB951231"
                   },
                   {
                       "path":  "orders.js",
@@ -327,7 +327,7 @@
                   },
                   {
                       "path":  "stats.js",
-                      "sha256":  "354E9B53114B76428432E9FC267C984070AE43BF5DC1F107999DD8E54077E9FB"
+                      "sha256":  "657E341EFA330D552429A0A026FF34BD0874123F663436B6914E863B2EC6A840"
                   },
                   {
                       "path":  "ticketcode.js",
@@ -335,12 +335,12 @@
                   },
                   {
                       "path":  "VERSION.txt",
-                      "sha256":  "DD5C8D9F7554E803B8287A3D299F0A6D40120F44DED5FDA0D1D2DEDCC5765FA2"
+                      "sha256":  "04433DB26D020333F633797CFC32E648B9CD7957AEFC580DBD050A5F4AD12C21"
                   },
                   {
                       "path":  "waves.js",
                       "sha256":  "4AEB8BDC55469B3DD2D43185504B8EDB3BA5CE1DDED91E04025A3D4303BE8337"
                   }
               ],
-    "signature":  "TAv2oWd48xLOOuEsRb6k1hy3JU07kBPJuSv07rSYO3tYoMzU8n+95LPxJitMNKTSGxkn2ypaAN3dg2eTSwY05kU0YgCXw11EiolfpXBwJHYyolDFcHRXw0EycEsBoXXsDl49fWNRqapwRy0h1a6Ka6cmMey7he6f5GMRLKxVgEIKsbvKm8IymJzdqn1pRf5jy9DOaoHESjGc32d+jxs/GbSd+aVxpNOWcKozuh63njU1YRvg7wUF37Ev7OJl/49rar6Q4H6gUjAHIGzPL4/0WGnjLdNCoVLwCRNvzsZKSSmSk4eybGynFI67TZYb7074fssjXNxzodCEyTnGxm6C8tRubQrKAcKvC7Vo+PQ6dRSXPuXsXaRnvpojxE+wAD4OI5T7sCsVNFuV91KHjRbKozUC6XIZdm4gVlYdWKopEa35KTTnssKvkV7bhIi8J74obsJCggQbFICLKrSGE10xTiZ4Nll/ospFqJWOPi6yajLdRGY/GFGBW0ZwuHccVz+l"
+    "signature":  "xu5BGfPyvXnjDnIYC6mjD60xWSwk/N3/b284vesKlSYKAwjOc9q9xHTz2kjrYFay6lJLNc7RGZIdfJMJURs+cfzxJbJ+fpLRJjekplHatb3TZPm7/osRAuSM9hkV9ve/BXCwDczyyu6/g/wD7lZpOxTPgjvFqwcUmGOK+U+WuFxdc+cBpAZlWKBuLiIhElufTYn1QwtVDEQs5h0IqEbgSLcgA4WIbEhrSrYkk0mBAOhFdkRGgGOO6d9FsLm9ntrCw7ItYJPJlEnhwIoI/lnxSWGAgVup6J+DTYK6rossl/aXDNDn9HS7bi7dWIA1lFk9bdY9tF82gTcqKBR1cc8PQQQXpM/8P+o1hrGJcNO7CXbj3nVEEiEysUH9QPD5Pp6zBaKJjv2qireIGNzZ30oQrTy+qUyU8gqYPaiens9iD7z74ykBf8YkqKSFOQRWWz9zI9OvQZgXj5CkLNhTOkfQhV9HqoGMResSpYuym4ugf5kItYKqFfJY2cCCRfnQfc9N"
 }

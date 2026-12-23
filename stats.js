@@ -477,24 +477,32 @@
   // department says so, or all its stock comes from Warehouses : Online (e.g. Head Office samples),
   // see checkOnline. A badge after the customer's name, "(ONLINE)" in the exports.
   let fromOnline = new Set(); // orders whose stock all comes from the Online warehouse
+  // Some of the stock from Online, some from another warehouse: listed like any other order, with
+  // its own badge (24/12/2026).
+  let mixedOnline = new Set();
+  const MIXED = "WH + ONLINE";
   const onlineDept = (dept) => !!dept && (/\bonline\b/i.test(dept) || matchesName(dept, ONLINE_DEPTS));
   const isOnline = (r) => P.style !== "online" && (onlineDept(r.dept) || fromOnline.has(r.so));
+  const onlineBadge = (r) => (isOnline(r) ? "ONLINE" : P.style !== "online" && mixedOnline.has(r.so) ? MIXED : "");
   function markOnline(rows) {
     rows.forEach((r) => {
-      if (!isOnline(r) || r.tr.querySelector(".nsh-online")) return;
+      const says = onlineBadge(r);
+      if (!says || r.tr.querySelector(".nsh-online")) return;
       const td = [...r.tr.cells].find((c) => /^name$/i.test(c.dataset.label || "")) || [...r.tr.cells].find((c) => /^document number$/i.test(c.dataset.label || ""));
       if (!td) return;
       const b = document.createElement("span");
       b.className = "nsh-online";
-      b.title = "Online order";
-      b.textContent = "ONLINE";
+      b.title = says === MIXED ? "Some stock ships from Online, the rest from the warehouse" : "Online order";
+      b.textContent = says;
       td.append(" ", b);
     });
   }
   const ONLINE_END = "(ONLINE)";
+  const MIXED_END = "(" + MIXED + ")";
+  const onlineEnd = (t) => [MIXED_END, ONLINE_END].find((e) => String(t || "").endsWith(e)) || "";
   const cellText = (td) => {
     const t = td.innerText.trim();
-    return td.querySelector(".nsh-online") ? t.replace(/\s*ONLINE$/, " " + ONLINE_END) : t;
+    return td.querySelector(".nsh-online") ? t.replace(/\s*(WH \+ ONLINE|ONLINE)$/, " ($1)") : t;
   };
   let facts = null; // { SO: { confirmed, approval, dept, deptText, chan, waves: [{ no, status }], fulfilled } }
   async function loadFacts(rows) {
@@ -585,14 +593,19 @@
     };
     look(ids, [["mainline", "is", "F"], "AND", ["taxline", "is", "F"], "AND", ["shipping", "is", "F"]]);
     look(ids.filter((id) => !at[id]), [["mainline", "is", "T"]]);
-    return new Set(ids.filter((id) => at[id] && at[id].size === 1 && at[id].has(ONLINE_WAREHOUSE)).map((id) => byId[id]));
+    const some = ids.filter((id) => at[id] && at[id].has(ONLINE_WAREHOUSE));
+    const sos = (list) => new Set(list.map((id) => byId[id]));
+    return { all: sos(some.filter((id) => at[id].size === 1)), mixed: sos(some.filter((id) => at[id].size > 1)) };
   }
   function checkOnline(rows) {
     if (P.style === "online") return;
     try {
-      fromOnline = loadFromOnline(rows);
+      const got = loadFromOnline(rows);
+      fromOnline = got.all;
+      mixedOnline = got.mixed;
     } catch (err) {
       console.warn("[NetSuite Helper] online warehouse", err);
+      mixedOnline = new Set();
       fromOnline = new Set(); // the department still says most of them
     }
   }
@@ -1714,7 +1727,10 @@
     const summaryHtml = snap.summary
       .map((pairs) => '<table class="nsh-print-summary"><tr>' + pairs.map((p) => "<th>" + esc(p[0]) + "</th>").join("") + "</tr><tr>" + pairs.map((p) => "<td>" + esc(p[1]) + "</td>").join("") + "</tr></table>")
       .join("");
-    const onlineHtml = (v) => (String(v || "").endsWith(" " + ONLINE_END) ? esc(v.slice(0, -ONLINE_END.length)) + '<span class="nsh-online">ONLINE</span>' : esc(v));
+    const onlineHtml = (v) => {
+      const e = onlineEnd(v);
+      return e ? esc(v.slice(0, -e.length)) + '<span class="nsh-online">' + e.slice(1, -1) + "</span>" : esc(v);
+    };
     const width = snap.cols.length;
     const body = snap.groups
       .map(
@@ -1816,7 +1832,7 @@
       const out = [];
       String(txt == null ? "" : txt).split("\n").forEach((para) => {
         let line = "";
-        para.split(/(\s+)/).forEach((w) => {
+        para.split(/(\(WH \+ ONLINE\)|\s+)/).forEach((w) => {
           if (!w) return;
           const next = line + w;
           if (line && width(next.trimEnd(), font) > maxW) {
@@ -2014,12 +2030,13 @@
       const size = Number((/(\d+(?:\.\d+)?)px/.exec(font) || [])[1]) || 12;
       cv.nshPage.text.push({ t: str, x: align === "right" ? x - w : align === "center" ? x - w / 2 : x, y: yy, size, w, bold: /^(6|7|8|9)00 /.test(font) });
     };
-    // A line of a cell, with "(ONLINE)" in bold blue.
+    // A line of a cell, with "(ONLINE)" or "(WH + ONLINE)" in bold blue.
     const lineOut = (t, x, yy) => {
-      if (!t.endsWith(ONLINE_END)) return text(t, x, yy, CELL_FONT, "#333");
-      const before = t.slice(0, -ONLINE_END.length);
+      const e = onlineEnd(t);
+      if (!e) return text(t, x, yy, CELL_FONT, "#333");
+      const before = t.slice(0, -e.length);
       if (before) text(before, x, yy, CELL_FONT, "#333");
-      text(ONLINE_END, x + width(before, CELL_FONT), yy, BOLD, "#1f5fa8");
+      text(e, x + width(before, CELL_FONT), yy, BOLD, "#1f5fa8");
     };
     ctx.fillStyle = "#fff";
     ctx.fillRect(0, 0, W, H);
@@ -3178,7 +3195,7 @@
   }
 
   if (window.__nshStatsTest) {
-    Object.assign(window.__nshStatsTest, { drawHomeSummary, isExtra, wavedCount, noWaveCount, onlineCount, loadFromOnline, setFromOnline: (list) => (fromOnline = new Set(list || [])), isOnline, markOnline, cellText, dayOf, bucket, isSamples, togglePick, picked, notPicked, statClass, showingText, filterLabel, keepFilter,
+    Object.assign(window.__nshStatsTest, { drawHomeSummary, isExtra, wavedCount, noWaveCount, onlineCount, loadFromOnline, setMixedOnline: (list) => (mixedOnline = new Set(list || [])), setFromOnline: (list) => (fromOnline = new Set(list || [])), isOnline, markOnline, cellText, dayOf, bucket, isSamples, togglePick, picked, notPicked, statClass, showingText, filterLabel, keepFilter,
       loadPicks: () => (picks = loadPicks()), pickText, pickCells, flagCounts, setSearch, searchTerms, getFilter: () => filter, setFilter: (f) => (filter = f), noWaveFilters, loadNoWave, noWaveCell, stockFor, setNoWave: (list) => (noWave = list && new Set(list)), loadWaved, setWaved: (list) => ((waveIn = false), (waved = list && new Set(list))), passes: (r, stock, t) => {
         // applyFilter without the page: does this row show?
         const tr = { style: {}, textContent: r.text || "" };
