@@ -92,12 +92,15 @@
     });
     const best = Object.keys(score).sort((a, b) => score[b] - score[a] || count[b] - count[a])[0];
     if (!best || count[best] < minN) return null;
-    return { code: best, n: count[best], of: pool.length, place: pool === here };
+    const all = Object.values(score).reduce((a, b) => a + b, 0);
+    return { code: best, n: count[best], of: pool.length, place: pool === here, share: all ? score[best] / all : 1 };
   }
   // StarTrack's two tracker codes, "" for anything else.
   const stType = (name) => (!/star\s*track/i.test(String(name || "")) ? "" : /road express/i.test(name) ? "STE" : "STP");
   // { customer: [{ code (CHILL kept as is), day, zip, st }] }
-  // Shipped as Custom with no consignment = a pickup, the same as Click & Collect (8/12/2026).
+  // Shipped as Custom says nothing (24/12/2026): it can be a joined order, one booked by hand, an
+  // Online fulfilment or a pickup, so it never counts. It counted as a pickup from 8/12/2026; on
+  // real orders that made 35 wrong pickups in 616, and 5 without it.
   function history(ents) {
     const hist = {};
     const months = Math.min(36, Math.max(1, Number(setting("waveGuessMonths", 12)) || 12));
@@ -107,14 +110,13 @@
         "itemfulfillment",
         null,
         [["entity", "anyof", ents.slice(i, i + 10)], "AND", ["mainline", "is", "T"], "AND", ["trandate", "onorafter", "daysago" + Math.round(months * 30.4)], "AND", ["shipmethod", "noneof", "@NONE@"]],
-        [col("entity"), col("shipmethod"), col("trandate").setSort(true), col("shipzip"), col("statusref"), col("custbodyrsc_freight_carrier_consid")]
+        [col("entity"), col("shipmethod"), col("trandate").setSort(true), col("shipzip"), col("statusref")]
       ) || []).forEach((r) => {
         const e = r.getValue("entity");
         if (!e) return;
         const d = nw.nlapiStringToDate ? nw.nlapiStringToDate(r.getValue("trandate")) : null;
         const name = String(r.getText("shipmethod") || "").trim();
-        const pickup = /^custom$/i.test(name) && r.getValue("statusref") === "shipped" && !r.getValue("custbodyrsc_freight_carrier_consid");
-        (hist[e] = hist[e] || []).push({ code: byMethod[r.getValue("shipmethod")] || (pickup ? "PU" : ""), day: d ? d.getTime() : 0, zip: r.getValue("shipzip") || "", st: stType(name), samples: /^samples\b/i.test(r.getText("entity") || "") });
+        (hist[e] = hist[e] || []).push({ code: /^custom$/i.test(name) ? "" : byMethod[r.getValue("shipmethod")] || "", day: d ? d.getTime() : 0, zip: r.getValue("shipzip") || "", st: stType(name), custom: /^custom$/i.test(name) && r.getValue("statusref") === "shipped", samples: /^samples\b/i.test(r.getText("entity") || "") });
       });
     }
     return hist;
@@ -348,12 +350,19 @@
       const zip = String(x.zip || "").trim();
       return (hist[x.entity] || []).filter((h) => !h.samples || (zip && String(h.zip).trim() === zip));
     };
+    // How sure a pick from past shipments is (24/12/2026). On real orders it was right about 95% of
+    // the time when 80% or more went one way, and about half to 80% below that.
+    const unsure = (x, g) => {
+      if (g) return g.share < 0.8 ? "Check the courier, past orders vary" : "";
+      return pastOf(x).filter((h) => h.custom).length >= opts.minN ? "Check the courier, past orders were Custom" : "";
+    };
     const pick = {};
     list.forEach((x) => {
       const m = memo[x.order];
       const asked = !via[x.order] && m && m.act && m.code;
       const g = via[x.order] || asked ? null : pickGuess(pastOf(x), Object.assign({ zip: x.zip }, opts));
       pick[x.order] = via[x.order] ? { code: via[x.order], from: "via" } : asked ? { code: m.code, from: "memo" } : g ? { code: g.code, from: "past" } : { code: "CHILL", from: "state" };
+      if (!via[x.order] && !asked) pick[x.order].unsure = unsure(x, g);
     });
     const chilled = list.filter((x) => pick[x.order].code === "CHILL");
     const cant = chilled.length ? attempt("Chill's list", () => noChill(chilled)) : {};
@@ -361,7 +370,7 @@
       let p = pick[x.order];
       if (cant[x.order]) {
         const other = pickGuess(pastOf(x).filter((h) => h.code !== "CHILL"), Object.assign({ zip: x.zip }, opts));
-        p = { code: other ? other.code : "ST", from: "nochill" };
+        p = { code: other ? other.code : "ST", from: "nochill", unsure: unsure(x, other) };
       }
       out[x.order] = p;
       const m = memo[x.order];
@@ -371,7 +380,7 @@
         const past = (hist[x.entity] || []).filter((h) => h.st).map((h) => ({ code: h.st, day: h.day, zip: h.zip }));
         p.st = stType(x.viaName) || (m && m.st) || (pickGuess(past, { half: opts.half }) || {}).code || "STE";
       }
-      p.say = memoSay(m, p);
+      p.say = [memoSay(m, p), m && m.multi ? "" : p.unsure].filter(Boolean).join("; ");
     });
     return out;
   }
@@ -390,7 +399,7 @@
     return out;
   }
   // The tracker's COURIER for the same pick: { order: "CHILL" | "STE" | "STP" | "FW" | "PICKUP" | own code }
-  // says (optional) is filled with { order: "Memo asks for ..." } where the memo disagrees.
+  // says (optional) is filled with { order: note } where the memo disagrees or the pick is unsure.
   function couriers(list, page, says) {
     let got;
     try {

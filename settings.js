@@ -512,7 +512,7 @@ function buildPage() {
     });
     drawPaperwork();
     drawCouriers();
-    drawSummaryPicks("status", SUM_BASE.concat([["flag:haswave", "Has a wave"], ["flag:nowave", "Printed, no wave"]]));
+    drawSummaryPicks("status", SUM_BASE.concat([["flag:haswave", "Has a wave"], ["flag:nowave", "Printed, no wave"], ["flag:online", "Online"]]));
     drawSummaryPicks("online", SUM_ONLINE);
     drawButtons();
     $("#shortcut-add").onclick = () => {

@@ -473,6 +473,29 @@
     return list.some((n) => full === n || full.split(" : ").pop() === n);
   };
   const deptOk = (f) => !f.dept || !ONLINE_DEPTS.length || matchesName(f.deptText, ONLINE_DEPTS);
+  // An online order on the other lists (24/12/2026: they were getting printed with the rest): its
+  // department says so, or all its stock comes from Warehouses : Online (e.g. Head Office samples),
+  // see checkOnline. A badge after the customer's name, "(ONLINE)" in the exports.
+  let fromOnline = new Set(); // orders whose stock all comes from the Online warehouse
+  const onlineDept = (dept) => !!dept && (/\bonline\b/i.test(dept) || matchesName(dept, ONLINE_DEPTS));
+  const isOnline = (r) => P.style !== "online" && (onlineDept(r.dept) || fromOnline.has(r.so));
+  function markOnline(rows) {
+    rows.forEach((r) => {
+      if (!isOnline(r) || r.tr.querySelector(".nsh-online")) return;
+      const td = [...r.tr.cells].find((c) => /^name$/i.test(c.dataset.label || "")) || [...r.tr.cells].find((c) => /^document number$/i.test(c.dataset.label || ""));
+      if (!td) return;
+      const b = document.createElement("span");
+      b.className = "nsh-online";
+      b.title = "Online order";
+      b.textContent = "ONLINE";
+      td.append(" ", b);
+    });
+  }
+  const ONLINE_END = "(ONLINE)";
+  const cellText = (td) => {
+    const t = td.innerText.trim();
+    return td.querySelector(".nsh-online") ? t.replace(/\s*ONLINE$/, " " + ONLINE_END) : t;
+  };
   let facts = null; // { SO: { confirmed, approval, dept, deptText, chan, waves: [{ no, status }], fulfilled } }
   async function loadFacts(rows) {
     const orders = [...new Set(rows.map((r) => r.so).filter((o) => /^SO\d+$/.test(o)))];
@@ -538,12 +561,43 @@
   const HASWAVE = P.id === "status";
   let waveIn = false; // true = listed and counted with the rest
   let waved = null; // Set of order numbers once looked up; null if the look-up failed
-  function loadWaved(rows) {
+  function rowIds(rows) {
     const byId = {};
     rows.forEach((r) => {
       const a = [...r.tr.querySelectorAll("a[href]")].map((x) => /\/salesord\.nl\?(?:[^#]*&)?id=(\d+)/.exec(x.getAttribute("href") || "")).find(Boolean);
       if (a && r.so) byId[a[1]] = r.so;
     });
+    return byId;
+  }
+  // Where each order's lines ship from; the order's own location only if no line has one.
+  const ONLINE_WAREHOUSE = "212";
+  function loadFromOnline(rows) {
+    const byId = rowIds(rows);
+    const ids = Object.keys(byId);
+    const at = {};
+    const look = (list, filters) => {
+      for (let i = 0; i < list.length; i += 200)
+        (window.nlapiSearchRecord("salesorder", null, [["internalid", "anyof", list.slice(i, i + 200)], "AND"].concat(filters), [new window.nlobjSearchColumn("internalid", null, "group"), new window.nlobjSearchColumn("location", null, "group")]) || []).forEach((r) => {
+          const loc = String(r.getValue("location", null, "group") || "");
+          const id = String(r.getValue("internalid", null, "group"));
+          if (/^\d+$/.test(loc)) (at[id] = at[id] || new Set()).add(loc);
+        });
+    };
+    look(ids, [["mainline", "is", "F"], "AND", ["taxline", "is", "F"], "AND", ["shipping", "is", "F"]]);
+    look(ids.filter((id) => !at[id]), [["mainline", "is", "T"]]);
+    return new Set(ids.filter((id) => at[id] && at[id].size === 1 && at[id].has(ONLINE_WAREHOUSE)).map((id) => byId[id]));
+  }
+  function checkOnline(rows) {
+    if (P.style === "online") return;
+    try {
+      fromOnline = loadFromOnline(rows);
+    } catch (err) {
+      console.warn("[NetSuite Helper] online warehouse", err);
+      fromOnline = new Set(); // the department still says most of them
+    }
+  }
+  function loadWaved(rows) {
+    const byId = rowIds(rows);
     const ids = Object.keys(byId);
     const out = new Set();
     for (let i = 0; i < ids.length; i += 200)
@@ -564,11 +618,21 @@
   }
   const extraKey = (so) => (noWave && noWave.has(so) ? "nowave" : waved && waved.has(so) ? "haswave" : "");
   // Not in the list or the other counts at the moment.
-  const isExtra = (r) => {
-    const k = extraKey(r.so);
-    return k === "haswave" && !waveIn; // Printed, No Wave is in the list like any order (12/12/2026)
-  };
-  const EXTRA_LABEL = { haswave: "Has a Wave", nowave: "Printed, No Wave" };
+  const waveOff = (r) => extraKey(r.so) === "haswave" && !waveIn; // Printed, No Wave is in the list like any order (12/12/2026)
+  // Online orders on Pending Orders start hidden too (24/12/2026), and are only in their own
+  // count. It clicks like Has a Wave: with the rest, only these, hidden again.
+  const HIDEONLINE = P.id === "status";
+  let onlineIn = false; // true = listed and counted with the rest
+  const onlineOff = (r) => HIDEONLINE && !onlineIn && isOnline(r);
+  const isExtra = (r) => waveOff(r) || onlineOff(r);
+  const startsOff = (type, value) => type === "flag" && ((value === "haswave" && !waveIn) || (value === "online" && HIDEONLINE && !onlineIn));
+  // These numbers leave out what another one hides.
+  const wavedCount = (rows) => rows.filter((r) => waved.has(r.so) && !onlineOff(r)).length;
+  const noWaveCount = (rows) => rows.filter((r) => noWave.has(r.so) && !onlineOff(r)).length;
+  const onlineCount = (rows) => rows.filter((r) => isOnline(r) && !waveOff(r)).length;
+  // Online has its own count there, so no department one as well.
+  const ownDept = (dept) => !!dept && !(HIDEONLINE && onlineDept(dept));
+  const EXTRA_LABEL = { haswave: "Has a Wave", nowave: "Printed, No Wave", online: "Online" };
   function noWaveFilters(expr) {
     let found = false;
     const out = (expr || []).map((x) => {
@@ -776,6 +840,7 @@
       .map((so) => '<tr class="uir-list-row-tr uir-list-row-even">' + pickCells(so, picks[so]).map((c, i) => '<td class="' + (i ? "listtext" : "listtextctr") + ' uir-list-row-cell">' + c + "</td>").join("") + "</tr>")
       .join("");
     const rows = readRows();
+    checkOnline(rows);
     draw(rows, {});
     groupRows(rows, today());
     addViewField();
@@ -784,7 +849,7 @@
     if (picksCut) toast("There are over 1000 unfinished waves, so some orders aren't listed");
   }
 
-  const FLAG_WORD = { nowave: "Printed, no wave", haswave: "Has a wave", pickwait: "Picking not started", pickpart: "Picking started", so: "Sales orders", to: "Transfer orders", notconfirmed: "Not confirmed", approval: "Pending approval", dept: "Department to check", nostart: "Not started", waved: "Waved", fulfilled: "Fulfilled", wo: "Work order" };
+  const FLAG_WORD = { online: "Online", nowave: "Printed, no wave", haswave: "Has a wave", pickwait: "Picking not started", pickpart: "Picking started", so: "Sales orders", to: "Transfer orders", notconfirmed: "Not confirmed", approval: "Pending approval", dept: "Department to check", nostart: "Not started", waved: "Waved", fulfilled: "Fulfilled", wo: "Work order" };
   const flagWord = (k) => (k.startsWith("chan:") ? k.slice(5).split(" : ").pop() : FLAG_WORD[k] || k);
   const isKkb = (chan) => !chan || !KKB_CHANS.length || matchesName(chan, KKB_CHANS);
   // Work order is a count on the order list pages, from the stock check (12/12/2026).
@@ -957,9 +1022,9 @@
   const KINDS = ["bucket", "stock", "dept", "flag", "memo"];
   const notPicked = (type, value) => !!(filter && filter.not && (filter.not[type] || []).includes(value));
   const anyNot = (f) => !!(f && f.not && KINDS.some((k) => (f.not[k] || []).length));
-  const statClass = (type, value) => (picked(type, value) ? " nsh-stat-on" : notPicked(type, value) || (value === "haswave" && !waveIn) ? " nsh-stat-off" : "");
+  const statClass = (type, value) => (picked(type, value) ? " nsh-stat-on" : notPicked(type, value) || startsOff(type, value) ? " nsh-stat-off" : "");
   const statTip = (type, value) =>
-    value === "haswave" && !waveIn ? ' title="Hiding these. Click to show them in the list."' :
+    startsOff(type, value) ? ' title="Hiding these. Click to show them in the list."' :
     picked(type, value) ? ' title="Showing only these. Click to hide them instead."' : notPicked(type, value) ? ' title="Hiding these. Click to show everything again."' : ' title="Click to show only these. Click again to hide them."';
   // Ship date range (3/12/2026): filter.from / filter.to as yyyy-mm-dd, either may be empty.
   const hasDates = (f) => !!(f && (f.from || f.to));
@@ -1003,6 +1068,11 @@
       f[type] = drop(f[type]);
       waveIn = false;
     }
+    else if (startsOff(type, value)) onlineIn = true;
+    else if (HIDEONLINE && type === "flag" && value === "online" && picked(type, value)) {
+      f[type] = drop(f[type]);
+      onlineIn = false;
+    }
     else if (picked(type, value)) {
       f[type] = drop(f[type]);
       f.not[type] = drop(f.not[type]).concat(value);
@@ -1031,19 +1101,20 @@
     const shown = {};
     const terms = searchWords(filter);
     rows.forEach((r) => {
-      let show = !isExtra(r) || (extraKey(r.so) === "nowave" && picked("flag", "nowave"));
+      let show = !isExtra(r);
+      const flags = filter ? flagsOf(r.so).concat(isOnline(r) ? ["online"] : []) : [];
       if (filter) {
         if (filter.bucket.length && !filter.bucket.some((b) => inBucket(r, t, b))) show = false;
         if (filter.dept.length && !filter.dept.includes(r.dept)) show = false;
         if (filter.stock.length && !(stock && stock[r.so] && filter.stock.includes(stock[r.so].state))) show = false;
-        if (filter.flag.length && !flagsOf(r.so).some((k) => filter.flag.includes(k))) show = false;
+        if (filter.flag.length && !flags.some((k) => filter.flag.includes(k))) show = false;
         if ((filter.memo || []).length && !filter.memo.some((tag) => memoHas(r, tag))) show = false;
         if (anyNot(filter)) {
           const no = filter.not;
           if ((no.bucket || []).some((b) => inBucket(r, t, b))) show = false;
           if ((no.dept || []).includes(r.dept)) show = false;
           if ((no.stock || []).length && stock && stock[r.so] && no.stock.includes(stock[r.so].state)) show = false;
-          if ((no.flag || []).length && flagsOf(r.so).some((k) => no.flag.includes(k))) show = false;
+          if ((no.flag || []).length && flags.some((k) => no.flag.includes(k))) show = false;
           if ((no.memo || []).some((tag) => memoHas(r, tag))) show = false;
         }
         if (filter.from && (r.day == null || r.day < isoDay(filter.from))) show = false;
@@ -1198,7 +1269,7 @@
       counts[b] = (counts[b] || 0) + 1;
       if (isSamples(r)) counts.samples = (counts.samples || 0) + 1;
       // Pending Picking has no department counts (12/12/2026): a TO's department is its store, one box each.
-      if (r.dept && !P.picking) depts[r.dept] = (depts[r.dept] || 0) + 1; // none when the list has no Department column (4/12/2026)
+      if (ownDept(r.dept) && !P.picking) depts[r.dept] = (depts[r.dept] || 0) + 1; // none when the list has no Department column (4/12/2026)
     });
 
     if (!P.picking) drawStock(rows, stock);
@@ -1232,7 +1303,7 @@
     // Built from NetSuite's own list-table classes (same as the results below),
     // counts as NetSuite's dotted links ("more similar to the style of netsuite").
     const stockCounts = { short: 0, check: 0, ready: 0, uncommitted: 0 };
-    if (stock) Object.keys(stock).forEach((o) => !isExtra({ so: o }) && stockCounts[stock[o].state]++);
+    if (stock) listed.forEach((r) => stock[r.so] && stockCounts[stock[r.so].state]++);
     const count = (type, value, n, bad) =>
       n
         ? '<a href="#" class="dottedlink nsh-stat' + (bad ? " nsh-stat-bad" : "") + statClass(type, value) + '"' + statTip(type, value) + ' data-type="' + type + '" data-value="' + esc(value) + '">' + n + "</a>"
@@ -1260,8 +1331,9 @@
     const memoCols = MEMO_TAGS.filter((tag) => showStat("memo", tag)).map((tag) => [tag, count("memo", tag, listed.filter((r) => memoHas(r, tag)).length)]);
     const flagTables = P.facts || P.picking ? flagCounts(rows, stock).map((grp) => table(grp.filter((x) => x.wait || showStat("flag", x.key)).map((x) => [x.label, x.wait ? '<span class="nsh-stat-zero">Checking...</span>' : count("flag", x.key, x.n, x.bad)]))).join("") : "";
     const extraTable = table(
-      (waved && showStat("flag", "haswave") ? [[EXTRA_LABEL.haswave, count("flag", "haswave", waved.size)]] : []).concat(
-        NOWAVE && showStat("flag", "nowave") && noWave !== false ? [[EXTRA_LABEL.nowave, noWave ? count("flag", "nowave", noWave.size) : '<span class="nsh-stat-zero">Checking...</span>']] : []
+      (waved && showStat("flag", "haswave") ? [[EXTRA_LABEL.haswave, count("flag", "haswave", wavedCount(rows))]] : []).concat(
+        HIDEONLINE && showStat("flag", "online") ? [[EXTRA_LABEL.online, count("flag", "online", onlineCount(rows))]] : [],
+        NOWAVE && showStat("flag", "nowave") && noWave !== false ? [[EXTRA_LABEL.nowave, noWave ? count("flag", "nowave", noWaveCount(rows)) : '<span class="nsh-stat-zero">Checking...</span>']] : []
       )
     );
     const body = panel.querySelector(".uir-filters-body");
@@ -1570,7 +1642,7 @@
       const b = bucket(r, t);
       counts[b] = (counts[b] || 0) + 1;
       if (isSamples(r)) counts.samples = (counts.samples || 0) + 1;
-      if (r.dept && !P.picking) depts[r.dept] = (depts[r.dept] || 0) + 1; // none when the list has no Department column (4/12/2026)
+      if (ownDept(r.dept) && !P.picking) depts[r.dept] = (depts[r.dept] || 0) + 1; // none when the list has no Department column (4/12/2026)
       const st = lastStock && lastStock[r.so];
       if (st) stockCounts[st.state]++;
     });
@@ -1583,7 +1655,7 @@
       .sort((a, b) => depts[b] - depts[a])
       .map((d) => [d.split(" : ").pop(), String(depts[d])]);
     const flags = P.facts || P.picking ? flagCounts(rows, lastStock).map((grp) => grp.filter((x) => x.n && showStat("flag", x.key)).map((x) => [x.label, String(x.n)])).filter((g) => g.length) : [];
-    const extras = Object.keys(EXTRA_LABEL).map((k) => [EXTRA_LABEL[k], String(rows.filter((r) => extraKey(r.so) === k).length)]).filter((c) => c[1] !== "0");
+    const extras = Object.keys(EXTRA_LABEL).map((k) => [EXTRA_LABEL[k], String(rows.filter((r) => (k === "online" ? HIDEONLINE && isOnline(r) : extraKey(r.so) === k)).length)]).filter((c) => c[1] !== "0");
     if (extras.length) flags.push(extras);
     // Memo words too (5/12/2026), like the page's Summary.
     const memo = MEMO_TAGS.filter((tag) => showStat("memo", tag)).map((tag) => [tag, String(rows.filter((r) => memoHas(r, tag)).length)]).filter((c) => c[1] !== "0");
@@ -1617,7 +1689,7 @@
       if (!group) groups.push((group = { title: "", bucket: "", rows: [] }));
       const stockCell = tr.querySelector(".nsh-stock-cell span");
       group.rows.push({
-        cells: cols.map((c) => (tr.cells[c.i] ? tr.cells[c.i].innerText.trim() : "")),
+        cells: cols.map((c) => (tr.cells[c.i] ? cellText(tr.cells[c.i]) : "")),
         overdue: tr.classList.contains("nsh-overdue-row") || group.bucket === "overdue",
         stock: stockCell ? (["short", "check", "uncommitted"].find((s) => stockCell.classList.contains("nsh-stock-" + s)) || "ready") : "",
         stockDetail: stockCell ? stockCell.getAttribute("data-detail") || "" : "",
@@ -1642,6 +1714,7 @@
     const summaryHtml = snap.summary
       .map((pairs) => '<table class="nsh-print-summary"><tr>' + pairs.map((p) => "<th>" + esc(p[0]) + "</th>").join("") + "</tr><tr>" + pairs.map((p) => "<td>" + esc(p[1]) + "</td>").join("") + "</tr></table>")
       .join("");
+    const onlineHtml = (v) => (String(v || "").endsWith(" " + ONLINE_END) ? esc(v.slice(0, -ONLINE_END.length)) + '<span class="nsh-online">ONLINE</span>' : esc(v));
     const width = snap.cols.length;
     const body = snap.groups
       .map(
@@ -1658,7 +1731,7 @@
                     const text =
                       isStock && r.stockDetail && r.stock !== "ready"
                         ? stockHtml(r)
-                        : (isStock && v ? esc(markOf(r.stock)) : "") + esc(v);
+                        : (isStock && v ? esc(markOf(r.stock)) : "") + onlineHtml(v);
                     return '<td class="' + (isStock ? "nsh-print-stock-" + r.stock : "") + '">' + text + "</td>";
                   })
                   .join("") +
@@ -1683,7 +1756,7 @@
                 const field = (i) => {
                   const c = snap.cols[i];
                   const isStock = /STOCK/i.test(c.name);
-                  const v = isStock ? stockText(r, r.cells[i]) : esc(r.cells[i]);
+                  const v = isStock ? stockText(r, r.cells[i]) : onlineHtml(r.cells[i]);
                   if (!String(r.cells[i] || "").trim()) return "";
                   return '<div class="nsh-print-field' + (isStock ? " nsh-print-stock-" + r.stock : "") + '"><span>' + esc(c.name) + "</span>" + v + "</div>";
                 };
@@ -1941,6 +2014,13 @@
       const size = Number((/(\d+(?:\.\d+)?)px/.exec(font) || [])[1]) || 12;
       cv.nshPage.text.push({ t: str, x: align === "right" ? x - w : align === "center" ? x - w / 2 : x, y: yy, size, w, bold: /^(6|7|8|9)00 /.test(font) });
     };
+    // A line of a cell, with "(ONLINE)" in bold blue.
+    const lineOut = (t, x, yy) => {
+      if (!t.endsWith(ONLINE_END)) return text(t, x, yy, CELL_FONT, "#333");
+      const before = t.slice(0, -ONLINE_END.length);
+      if (before) text(before, x, yy, CELL_FONT, "#333");
+      text(ONLINE_END, x + width(before, CELL_FONT), yy, BOLD, "#1f5fa8");
+    };
     ctx.fillStyle = "#fff";
     ctx.fillRect(0, 0, W, H);
     // Title and date, with the line under them.
@@ -2014,7 +2094,7 @@
             });
           else if (b.kind === "field") {
             text(b.label, cx, yy, LABEL_FONT, "#6f6f6f");
-            b.lines.forEach((t, j) => text(t, cx, yy + 14 + j * LINE, CELL_FONT, "#333"));
+            b.lines.forEach((t, j) => lineOut(t, cx, yy + 14 + j * LINE));
           } else if (b.kind === "trio") {
             text("STATUS", cx, yy, LABEL_FONT, "#6f6f6f");
             text(b.status, cx, yy + 14, CELL_FONT, "#333");
@@ -2071,7 +2151,7 @@
             });
           });
         } else
-          cell.lines.forEach((t, j) => (cell.money ? text(t, cx + c.w - CELL, l.y + CELL + j * LINE, CELL_FONT, "#333", "right") : text(t, cx + CELL, l.y + CELL + j * LINE, CELL_FONT, "#333")));
+          cell.lines.forEach((t, j) => (cell.money ? text(t, cx + c.w - CELL, l.y + CELL + j * LINE, CELL_FONT, "#333", "right") : lineOut(t, cx + CELL, l.y + CELL + j * LINE)));
         cx += c.w;
       });
     });
@@ -2428,6 +2508,7 @@
       })
     );
     rows.forEach(addCopyLink);
+    markOnline(rows);
   }
   // Edit | View | Copy (11/12/2026): Copy puts that order's tracker row on the clipboard, the same
   // row as Copy Tracker Row on the order. Only where the export tool is loaded (not Home).
@@ -2847,12 +2928,15 @@
         e.stopPropagation();
         if (a.classList.contains("nsh-home-all")) filter = null;
         else togglePick(a.dataset.type, a.dataset.value);
-        ROOT = table;
-        applyFilter(table.__nshRows, table.__nshStock, today());
+        // The list showing now: this bar stays when the portlet changes page, its table doesn't (24/12/2026).
+        const now = cell.nshTable;
+        ROOT = now;
+        applyFilter(now.__nshRows, now.__nshStock, today());
         ROOT = null;
-        drawHomeSummary(wrap, table, table.__nshRows, table.__nshStock);
+        drawHomeSummary(wrap, now, now.__nshRows, now.__nshStock);
       });
     }
+    cell.nshTable = table;
     table.__nshRows = rows;
     table.__nshStock = stock;
     const t = today();
@@ -2863,7 +2947,7 @@
       const b = bucket(r, t);
       counts[b] = (counts[b] || 0) + 1;
       if (isSamples(r)) counts.samples = (counts.samples || 0) + 1;
-      if (r.dept) depts[r.dept] = (depts[r.dept] || 0) + 1;
+      if (ownDept(r.dept)) depts[r.dept] = (depts[r.dept] || 0) + 1;
     });
     const sc = { short: 0, check: 0, ready: 0, uncommitted: 0 };
     if (stock) listed.forEach((r) => stock[r.so] && sc[stock[r.so].state]++);
@@ -2877,7 +2961,8 @@
       group(BUCKETS.map((b) => stat("bucket", b, LABELS[b], counts[b], b === "overdue")).join("")) +
       group(stock ? stat("stock", "short", "Stock short", sc.short, true) + stat("stock", "uncommitted", "Not committed", sc.uncommitted) + stat("stock", "ready", "Stock ready", sc.ready) + stat("stock", "check", "Stock to check", sc.check) + (stock && stat("flag", "wo", "Work order", listed.filter((r) => stock[r.so] && stock[r.so].wo).length)) : '<span class="nsh-home-stat"><span class="nsh-home-stat-label">Stock</span><span class="nsh-stat-zero">Checking...</span></span>') +
       (P.facts ? flagCounts(rows, stock).map((grp) => group(grp.map((x) => (x.wait ? "" : stat("flag", x.key, x.label, x.n, x.bad))).join(""))).join("") : "") +
-      group(waved ? stat("flag", "haswave", "Has a wave", waved.size) : "") +
+      group(waved ? stat("flag", "haswave", "Has a wave", wavedCount(rows)) : "") +
+      group(HIDEONLINE ? stat("flag", "online", "Online", onlineCount(rows)) : "") +
       group(MEMO_TAGS.map((tag) => stat("memo", tag, tag, listed.filter((r) => memoHas(r, tag)).length)).join("")) +
       group(Object.keys(depts).sort((a, b) => depts[b] - depts[a]).map((d) => stat("dept", d, d.split(" : ").pop(), depts[d])).join("")) +
       (filter ? '<a href="#" class="dottedlink nsh-home-all">Show all</a>' : "");
@@ -2983,10 +3068,12 @@
       ROOT = table;
       filter = null; // a fresh page starts unfiltered
       waveIn = false;
+      onlineIn = false;
       const rows = readRows();
       if (!rows || !rows.length) return;
       drawStock(rows, null);
       checkWaved(rows);
+      checkOnline(rows);
       if (P.facts) {
         await loadFacts(rows);
         drawFacts(rows, null);
@@ -3042,6 +3129,7 @@
     if (!rows || !rows.length) return;
     if (P.facts) await loadFacts(rows);
     checkWaved(rows);
+    checkOnline(rows);
     draw(rows, null);
     groupRows(rows, today());
     addViewField();
@@ -3077,6 +3165,7 @@
         }
         noWave = new Set(orders.map((o) => o.so));
         all = addNoWaveRows(rows, orders);
+        checkOnline(all);
         stock = Object.assign({}, stock, extra);
       }
     } catch (err) {
@@ -3089,7 +3178,7 @@
   }
 
   if (window.__nshStatsTest) {
-    Object.assign(window.__nshStatsTest, { dayOf, bucket, isSamples, togglePick, picked, notPicked, statClass, showingText, filterLabel, keepFilter,
+    Object.assign(window.__nshStatsTest, { drawHomeSummary, isExtra, wavedCount, noWaveCount, onlineCount, loadFromOnline, setFromOnline: (list) => (fromOnline = new Set(list || [])), isOnline, markOnline, cellText, dayOf, bucket, isSamples, togglePick, picked, notPicked, statClass, showingText, filterLabel, keepFilter,
       loadPicks: () => (picks = loadPicks()), pickText, pickCells, flagCounts, setSearch, searchTerms, getFilter: () => filter, setFilter: (f) => (filter = f), noWaveFilters, loadNoWave, noWaveCell, stockFor, setNoWave: (list) => (noWave = list && new Set(list)), loadWaved, setWaved: (list) => ((waveIn = false), (waved = list && new Set(list))), passes: (r, stock, t) => {
         // applyFilter without the page: does this row show?
         const tr = { style: {}, textContent: r.text || "" };

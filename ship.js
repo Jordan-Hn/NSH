@@ -2770,7 +2770,7 @@
   // No courier pasted: the one Bulk Waves, Bulk Print and the tracker rows would pick
   // (ticketcode.js, 9/12/2026). Kept per order, so checking the list again never changes it.
   const courierPicks = {};
-  const courierSays = {}; // where the order's memo asks for something else (23/12/2026)
+  const courierSays = {}; // where the order's memo asks for something else (23/12/2026), or the pick is unsure
   // Joined orders split up on the Check List ("top|other"), kept with the saved job (12/12/2026).
   const unjoined = new Set();
   // Orders set to Custom with no packages on the Check List (23/12/2026).
@@ -2999,7 +2999,7 @@
             "</td><td>" + (fills[i] ? fills[i].courier : p.noPkgs && !p.done ? noPkgSelect(p, i, NO_PKGS) + (p.action === "ship" ? "<br>No packages: marked Shipped and billed" : "") : p.done ? esc(p.done.method) : methodCell(p, i)) + (fills[i] ? "" : p.push ? "<br>Store order, no packages: marked Shipped only" : p.done ? "" : p.row.isTO ? "<br>Store order: packing slip, not billed" : p.interflora ? (p.paper === "both" ? "<br>Packing slip and invoice" : "<br>Packing slip, not invoice") : "") +
             "</td><td>" + (fills[i] ? fills[i].pkgs : canEditPkgs(p) && text.indexOf(p.row.raw) >= 0 ? pkgPicker("nsh-ship-pkg-edit", i, p.row.qtyText, p.row.so) : esc(pkgText(p.row))) + '</td><td class="nsh-ship-sleeve">' + esc(p.action === "ship" || p.done ? p.code : "") + "</td>" + doneCells(p) + '<td><span class="nsh-ship-status">' +
             (fills[i]
-              ? esc(p.why === "Courier not recognised" ? "Pick the courier" : "No PLT/CTN: type how many and pick CTN or PLT, or set Method to Custom") + "</span><span>"
+              ? esc(p.why === "Courier not recognised" ? "Pick the courier" : "No PLT/CTN: type how many and pick CTN or PLT, or set Method to Custom") + (p.pick && courierSays[p.row.so] ? '<span class="nsh-ship-loud">' + esc(courierSays[p.row.so]) + "</span>" : "") + "</span><span>"
               : p.done
               ? "Already done"
               : p.action === "ship"
