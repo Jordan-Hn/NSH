@@ -729,7 +729,14 @@
       // A store order with no PLT/CTN (the store's other TOs in the delivery): pushed, i.e.
       // Shipped with method Custom and saved, so the store gets its paperwork. No packages,
       // labels or connote (retail SOP 3; 25/11/2026).
-      if (!row.ctn && !row.plt && row.isTO) {
+      // Custom picked on the Check List for an order with no packages (23/12/2026): just marked
+      // Shipped (Custom) and billed. No labels, connote or sleeve.
+      const bare = !row.ctn && !row.plt && !row.isTO && !row.joinedWith && !row.sharedLine && customOnly.has(row.so);
+      if (bare) {
+        p.noPkgs = p.custom = true;
+        p.method = METHOD.CUSTOM;
+        p.code = "";
+      } else if (!row.ctn && !row.plt && row.isTO) {
         p.push = true;
         p.method = METHOD.CUSTOM;
       } else if (!row.ctn && !row.plt) return out("skip", "No PLT/CTN (not picked yet)");
@@ -737,14 +744,14 @@
       if (row.isTO && !row.cwsLayout && !p.push && !row.delivery) return out("flag", "No DELIVERY date in the row (Ready Freight needs it)");
       if (row.isTO && !row.cwsLayout && !p.push && !toDate(row.delivery)) return out("flag", "DELIVERY date " + row.delivery + " not understood");
       if (row.state === "MULTIDROP") return out("flag", "MULTIDROP: do it by hand");
-      if (!row.courier) return out("flag", "Courier not recognised");
+      if (!row.courier && !bare) return out("flag", "Courier not recognised");
       if (row.courier === "FW" && row.plt) return out("flag", "Freeway on a pallet: pick the method by hand");
       // Ready Freight refuses pallets on StarTrack (22 kg, 105 cm limit; checked 23/11/2026).
       if ((row.courier === "STE" || row.courier === "STP") && row.plt) return out("flag", "StarTrack on a pallet: Ready Freight won't take it (22 kg limit), do it by hand");
       if (/^MYER/i.test(rec.customer) && (row.courier !== "CHILL" || !row.plt)) return out("flag", "Myer should be Chill and pallets");
       const fam = row.isTO ? "" : family(rec.shipVia);
       // Only a warning since 7/12/2026: the courier is often changed after the order is entered.
-      if (fam && row.courier !== "OTHER" && fam !== courierFamily(row.courier)) p.warn.push("Ship Via says " + { CHILL: "Chill", ST: "StarTrack", FW: "Freeway", PICKUP: "Click & Collect" }[fam]);
+      if (fam && !bare && row.courier !== "OTHER" && fam !== courierFamily(row.courier)) p.warn.push("Ship Via says " + { CHILL: "Chill", ST: "StarTrack", FW: "Freeway", PICKUP: "Click & Collect" }[fam]);
       // Several fulfilments where exactly one is from a warehouse and the rest are from
       // Warehouses : Online (two since 25/11/2026, any number since 27/11/2026): the Online
       // ones are just marked Shipped (Custom, no packages); the warehouse one gets the
@@ -774,7 +781,7 @@
           const onl = online.filter((f) => /online/i.test(f.location || "")).map((f) => f.tranid);
           const names = [onl.length ? onl.join(", ") + " (Online)" : "", online.filter((f) => !/online/i.test(f.location || "")).map((f) => f.tranid).join(", ")].filter(Boolean).join(", ");
           if (split) p.warn.push("Picked in " + (online.filter((f) => !/online/i.test(f.location || "")).length + 1) + " goes at " + (house[0].location || "the warehouse").split(" : ").pop());
-          p.warn.push((online.length + 1) + " fulfilments: " + names + " " + (todo.length ? (todo.length === online.length ? "" : todo.map((f) => f.tranid).join(", ") + " ") + (todo.length > 1 ? "are" : "is") + " just marked Shipped (Custom, no packages)" : "already Shipped") + "; " + house[0].tranid + " gets the courier, packages, labels and the invoice");
+          p.warn.push((online.length + 1) + " fulfilments: " + names + " " + (todo.length ? (todo.length === online.length ? "" : todo.map((f) => f.tranid).join(", ") + " ") + (todo.length > 1 ? "are" : "is") + " just marked Shipped (Custom, no packages)" : "already Shipped") + "; " + house[0].tranid + (bare ? " is too, and gets the invoice" : " gets the courier, packages, labels and the invoice"));
         }
       }
       const open = ifs.filter((f) => f.statusRef !== "shipped");
@@ -794,6 +801,9 @@
           return doneAs("Item fulfilment already Shipped (pushed)", f);
         } else if (row.isTO && f.consid) {
           return doneAs("Item fulfilment already Shipped with connote " + f.consid + " (check the tracker)", f);
+        } else if (bare && !rec.invoices.length) {
+          if (f.consid) return out("flag", "Already shipped with connote " + f.consid + ", so it can't go on Custom. Pick its courier");
+          p.warn.push("Already Shipped, gets billed");
         } else if (!rec.invoices.length && !f.consid && row.courier !== "PICKUP") {
           // (a voided consignment leaves the old carrier name behind, so check the connote first)
           p.warn.push("Already shipped with no consignment: the address state is checked, it gets the courier and packages and is saved again, then carries on");
@@ -1952,16 +1962,6 @@
     const ifId = p.iff.id;
     const ifUrl = "/app/accounting/transactions/itemship.nl?id=" + ifId;
     if (p.push) return pushOrder(p, dry, say, slot);
-    // Joined to a top order: Shipped on Custom, then billed like any order.
-    if (p.custom) {
-      const r = d.shipped ? "done" : await shipAsCustom(p.iff, dry, say, slot);
-      if (dry) {
-        p.dryResult = Object.assign({}, r, { method: "Custom, then billed", carrier: "" });
-        return "dry";
-      }
-      d.shipped = d.labels = true;
-      return billAndPrint(p, slot, say, null);
-    }
     // The Online fulfilments, or the other ones of an order picked in two goes: just Shipped (Custom) first.
     const onlineIfs = p.onlineIfs || (p.onlineIf ? [p.onlineIf] : []);
     const dryOnline = [];
@@ -1972,6 +1972,16 @@
       else d["online_" + oif.id] = true;
     }
     if (dry && dryOnline.length) p.dryOnline = dryOnline.join("; ");
+    // Joined to a top order, or Custom with no packages: Shipped on Custom, then billed like any order.
+    if (p.custom) {
+      const r = d.shipped ? "done" : await shipAsCustom(p.iff, dry, say, slot);
+      if (dry) {
+        p.dryResult = Object.assign({}, r, { method: "Custom, then billed", carrier: "" });
+        return "dry";
+      }
+      d.shipped = d.labels = true;
+      return billAndPrint(p, slot, say, null);
+    }
 
     // 1. Ship (skipped if NetSuite already shows it shipped).
     let justSaved = false;
@@ -2763,6 +2773,18 @@
   const courierSays = {}; // where the order's memo asks for something else (23/12/2026)
   // Joined orders split up on the Check List ("top|other"), kept with the saved job (12/12/2026).
   const unjoined = new Set();
+  // Orders set to Custom with no packages on the Check List (23/12/2026).
+  const customOnly = new Set();
+  const NO_PKGS = "__custom";
+  // The Method box of an order with no packages: the couriers (or the pasted one) and Custom.
+  function noPkgSelect(p, i, chosen) {
+    const own = p.row.courier && COURIERS[p.row.courier];
+    const codes = own ? [] : courierCodes();
+    const opt = (v, label) => '<option value="' + esc(v) + '"' + (v === chosen ? " selected" : "") + ">" + esc(label) + "</option>";
+    return '<select class="' + (own ? "nsh-ship-own-cour" : "nsh-ship-fill-cour") + '" data-i="' + i + '" aria-label="Courier for ' + esc(p.row.so) + '">' +
+      opt("", own ? (methodFor(p.row) || own.method).name : "Courier...") + codes.map((k) => opt(k, k)).join("") +
+      opt(NO_PKGS, codes.includes("CUSTOM") ? "CUSTOM (no packages)" : "CUSTOM") + "</select>";
+  }
   const joinPairs = (row) => (row.joinedWith ? row.joinedWith.map((so) => row.so + "|" + so) : [row.joinedTo + "|" + row.so]);
   function pickCouriers(plans) {
     const ask = plans.filter((p) => courierPicks[p.row.so] === undefined);
@@ -2825,7 +2847,7 @@
       if (rec.stateWas) useState(row, rec.stateWas, rec.state);
     });
     const plans = planCouriers(rows, info);
-    plans.forEach((p) => p.action === "ship" && p.rec.stateWas && p.warn.push("State is " + p.rec.state + ", not " + p.rec.stateWas + " (fixed when it ships)"));
+    plans.forEach((p) => p.action === "ship" && !p.noPkgs && p.rec.stateWas && p.warn.push("State is " + p.rec.state + ", not " + p.rec.stateWas + " (fixed when it ships)"));
     return plans;
   }
   function planCouriers(rows, info) {
@@ -2844,7 +2866,9 @@
   function fillCells(p, i, typed) {
     const needCourier = !p.row.courier || !COURIERS[p.row.courier];
     const pick = typed && typed.courier != null ? typed.courier : p.pick;
-    const courier = needCourier
+    const courier = !p.row.ctn && !p.row.plt
+      ? noPkgSelect(p, i, needCourier ? pick : "")
+      : needCourier
       ? '<select class="nsh-ship-fill-cour" data-i="' + i + '" aria-label="Courier for ' + esc(p.row.so) + '"><option value="">Courier...</option>' +
         courierCodes().map((k) => '<option value="' + esc(k) + '"' + (k === pick ? " selected" : "") + ">" + esc(k) + "</option>").join("") + "</select>"
       : esc(p.method ? p.method.name : p.row.courier);
@@ -2972,10 +2996,10 @@
             '<tr data-i="' + i + '" data-so="' + esc(p.row.so) + '" class="' + (p.action === "flag" ? "nsh-wave-bad" : p.action === "skip" ? "nsh-wave-wait" : "") + (shaded(p) ? " nsh-ship-mixed" : "") + '"><td>' +
             (p.action === "ship" ? '<input type="checkbox" class="nsh-ship-pick" checked aria-label="Ship ' + esc(p.row.so) + '">' : "") +
             "</td><td>" + orderLink(p) + (p.done && p.done.iff ? ' <a href="/app/accounting/transactions/itemship.nl?id=' + esc(p.done.iff.id) + '" target="_blank">' + esc(p.done.iff.tranid) + "</a>" : "") + "</td><td>" + esc(p.nsCustomer || p.row.customer) +
-            "</td><td>" + (fills[i] ? fills[i].courier : p.done ? esc(p.done.method) : methodCell(p, i)) + (fills[i] ? "" : p.push ? "<br>Store order, no packages: marked Shipped only" : p.done ? "" : p.row.isTO ? "<br>Store order: packing slip, not billed" : p.interflora ? (p.paper === "both" ? "<br>Packing slip and invoice" : "<br>Packing slip, not invoice") : "") +
+            "</td><td>" + (fills[i] ? fills[i].courier : p.noPkgs && !p.done ? noPkgSelect(p, i, NO_PKGS) + (p.action === "ship" ? "<br>No packages: marked Shipped and billed" : "") : p.done ? esc(p.done.method) : methodCell(p, i)) + (fills[i] ? "" : p.push ? "<br>Store order, no packages: marked Shipped only" : p.done ? "" : p.row.isTO ? "<br>Store order: packing slip, not billed" : p.interflora ? (p.paper === "both" ? "<br>Packing slip and invoice" : "<br>Packing slip, not invoice") : "") +
             "</td><td>" + (fills[i] ? fills[i].pkgs : canEditPkgs(p) && text.indexOf(p.row.raw) >= 0 ? pkgPicker("nsh-ship-pkg-edit", i, p.row.qtyText, p.row.so) : esc(pkgText(p.row))) + '</td><td class="nsh-ship-sleeve">' + esc(p.action === "ship" || p.done ? p.code : "") + "</td>" + doneCells(p) + '<td><span class="nsh-ship-status">' +
             (fills[i]
-              ? esc(p.why === "Courier not recognised" ? "Pick the courier" : "No PLT/CTN: type how many and pick CTN or PLT") + "</span><span>"
+              ? esc(p.why === "Courier not recognised" ? "Pick the courier" : "No PLT/CTN: type how many and pick CTN or PLT, or set Method to Custom") + "</span><span>"
               : p.done
               ? "Already done"
               : p.action === "ship"
@@ -3035,6 +3059,7 @@
       const pkgBox = tr.querySelector(".nsh-ship-fill-pkg");
       const courBox = tr.querySelector(".nsh-ship-fill-cour");
       const pkgs = pkgValue(tr, "nsh-ship-fill-pkg");
+      if (customOnly.has(p.row.so)) return; // just set to Custom, being checked again
       if (!PKG_RE.test(pkgs)) {
         if (auto) {
           if (pkgs) tr.querySelector(".nsh-ship-status").textContent = "Type a number, e.g. 3";
@@ -3066,7 +3091,7 @@
       recheck(p, tr);
     };
     // What's been changed on the other rows is kept through the check (boxes, methods, unticked orders).
-    const recheck = (p, tr) => {
+    const recheck = (p, tr, fill) => {
       const keep = { fill: {}, method: {}, off: {}, told: true, applied: p.row.so, seenWarn };
       plans.forEach((x, n) => {
         const r = box.querySelector('tr[data-i="' + n + '"]');
@@ -3079,6 +3104,7 @@
         if (on && !on.checked) keep.off[x.row.so] = true;
       });
       if (p.methodChosen) keep.method[p.row.so] = p.method;
+      if (fill) keep.fill[p.row.so] = fill;
       tr.querySelector(".nsh-ship-status").textContent = "Checking...";
       setTimeout(() => checkList(ta.value, keep), 30); // lets "Checking..." show first
     };
@@ -3130,10 +3156,21 @@
       const i = +pk.dataset.i;
       if (!courierOnly(plans[i])) pk.addEventListener("change", () => useFill(i, true));
     });
+    // Custom with no packages, and back again (23/12/2026). True = handled here.
+    const setCustom = (sel) => {
+      const p = plans[+sel.dataset.i];
+      const on = sel.value === NO_PKGS;
+      if (on === !!p.noPkgs && on === customOnly.has(p.row.so)) return on;
+      customOnly[on ? "add" : "delete"](p.row.so);
+      const tr = sel.closest("tr");
+      recheck(p, tr, on ? null : { pkgs: pkgValue(tr, "nsh-ship-fill-pkg"), courier: sel.value });
+      return true;
+    };
+    box.querySelectorAll(".nsh-ship-own-cour").forEach((sel) => sel.addEventListener("change", () => setCustom(sel)));
     // Only the courier missing (9/12/2026): choosing it is enough, there's no button.
     box.querySelectorAll(".nsh-ship-fill-cour").forEach((sel) => {
       const i = +sel.dataset.i;
-      if (!courierOnly(plans[i])) return sel.addEventListener("change", () => sel.value && useFill(i, true));
+      if (!courierOnly(plans[i])) return sel.addEventListener("change", () => !setCustom(sel) && sel.value && useFill(i, true));
       const pkgBox = box.querySelector('.nsh-ship-fill-pkg[data-i="' + i + '"]');
       sel.addEventListener("change", () => sel.value && useFill(i));
       pkgBox.addEventListener("change", () => sel.value && useFill(i));
@@ -3554,6 +3591,7 @@
           const rows = parseRows(text);
           await freshLookups(500);
           // Couriers picked before the dry run stay the same.
+          plans.forEach((x) => x.noPkgs && customOnly.add(x.row.so));
           plans.forEach((x) => x.picked && (courierPicks[x.row.so] = x.picked));
           fresh = planList(rows, lookup([...new Set(rows.map((r) => r.so))]));
           // Orders unticked before the dry run stay left out.
@@ -3605,7 +3643,7 @@
   // ---------- start ----------
 
   if (window.__nshShipTest) {
-    Object.assign(window.__nshShipTest, { joinPairs, pkgParts, pkgWrite, pkgPicker, pkgValue, unjoined, mergedPairs, mergedFromHtml, useMergeInfo, unquoteCells, pairJoined, notesHtml, shaded, rememberPairs, billAndPrint, changedWords, noteHtml, shortName, fitPhone, fitLines, fitToCourier, limitsOf, courierOfMethod, parseRows, methodFor, sleeveCode, pkgFor, sameCustomer, plan, pasteBack, family, stateFromPostcode, badState, stateCodeOf, fixState, openPage, nextLoad, formReady, readFulfilment, saveFulfilment, waitConnote, runOrder, shipAsCustom, billInBackgroundTab, canFill, filledLine, planList, rightState, followState, courierBlank, useMethod, queuePrint, flushPrints, mergeForManual, restoreJob, leftToDo, chillCheck, suburbKey });
+    Object.assign(window.__nshShipTest, { customOnly, noPkgSelect, joinPairs, pkgParts, pkgWrite, pkgPicker, pkgValue, unjoined, mergedPairs, mergedFromHtml, useMergeInfo, unquoteCells, pairJoined, notesHtml, shaded, rememberPairs, billAndPrint, changedWords, noteHtml, shortName, fitPhone, fitLines, fitToCourier, limitsOf, courierOfMethod, parseRows, methodFor, sleeveCode, pkgFor, sameCustomer, plan, pasteBack, family, stateFromPostcode, badState, stateCodeOf, fixState, openPage, nextLoad, formReady, readFulfilment, saveFulfilment, waitConnote, runOrder, shipAsCustom, billInBackgroundTab, canFill, filledLine, planList, rightState, followState, courierBlank, useMethod, queuePrint, flushPrints, mergeForManual, restoreJob, leftToDo, chillCheck, suburbKey });
     return;
   }
   // For checking the suburb/postcode rules against the live Chill list (read-only).
