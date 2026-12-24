@@ -419,6 +419,9 @@
         else {
           // Retail tracker: CONNOTE # is the cell after STATE.
           connoteAt = stateAt >= 0 && stateAt + 1 < cells.length ? stateAt + 1 : -1;
+          // STATE left blank (24/12/2026): counted from the TO instead (TO, WAVE, STORE, STATE,
+          // CONNOTE #, PLT/CTN), when the wave and the packages are where they should be.
+          if (stateAt < 0 && /^\d+$/.test(up[soAt + 1] || "") && up[soAt + 3] === "" && PKG_RE.test((up[soAt + 5] || "").replace(/\s+/g, ""))) connoteAt = soAt + 4;
           // DELIVERY is its own column (CONNOTE #, PLT/CTN, DELIVERY), never the SHIP DATE after it.
           const deliveryCell = connoteAt >= 0 ? (cells[connoteAt + 2] || "").trim() : "";
           delivery = /^\d{1,2}\/\d{1,2}\/\d{2,4}$/.test(deliveryCell) ? deliveryCell : "";
@@ -657,10 +660,10 @@
     const tos = orders.filter((o) => /^TO/.test(o));
     for (let i = 0; i < tos.length; i += 40) {
       const chunk = tos.slice(i, i + 40);
-      search("transferorder", [anyTranid(chunk), "AND", ["mainline", "is", "T"]], [col("tranid"), col("transferlocation"), col("statusref"), col("shipmethod")]).forEach((r) => {
+      search("transferorder", [anyTranid(chunk), "AND", ["mainline", "is", "T"]], [col("tranid"), col("transferlocation"), col("statusref"), col("shipmethod"), col("shipstate")]).forEach((r) => {
         const o = String(r.getValue("tranid")).toUpperCase();
         if (!chunk.includes(o)) return;
-        info[o] = { id: r.getId(), isTO: true, customer: r.getText("transferlocation"), status: r.getText("statusref"), statusRef: r.getValue("statusref"), shipVia: r.getText("shipmethod"), ifs: [], invoices: [], short: [], wave: "", waveStatus: "" };
+        info[o] = { id: r.getId(), isTO: true, customer: r.getText("transferlocation"), state: stateCodeOf(r.getValue("shipstate")), status: r.getText("statusref"), statusRef: r.getValue("statusref"), shipVia: r.getText("shipmethod"), ifs: [], invoices: [], short: [], wave: "", waveStatus: "" };
       });
     }
     const byId = {};
@@ -706,7 +709,7 @@
     const plans = rows.map((row) => {
       const rec = info[row.so];
       // A row with no state (e.g. just the order number): the order's ship-to state (2/12/2026).
-      if (!row.state && rec && rec.state && !row.isTO) row.state = rec.state;
+      if (!row.state && rec && rec.state) row.state = rec.state;
       const p = { row, rec, method: methodFor(row), code: sleeveCode(row), warn: [] };
       const out = (action, why) => Object.assign(p, { action, why });
       // Already done (1/12/2026): still skipped, but shows what it shipped with, like a
@@ -1297,7 +1300,10 @@
           out.missed.push(j.name);
         }
       }
-      if (n) out[k] = { url: URL.createObjectURL(new Blob([await doc.save()], { type: "application/pdf" })), count: n };
+      // Plain layout, so AutoPrint can read the page size when it's sent with the toolbar icon: without
+      // it the labels went to the page printer (24/12/2026). The title becomes the file name.
+      if (k === "labels") doc.setTitle("Labels");
+      if (n) out[k] = { url: URL.createObjectURL(new Blob([await doc.save({ useObjectStreams: false })], { type: "application/pdf" })), count: n };
     }
     return out;
   }
