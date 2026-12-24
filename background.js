@@ -313,12 +313,23 @@ async function lookupAndFetch(pdfUrl, invoiceId) {
 function isNetsuiteBlob(url) {
   return typeof url === "string" && url.startsWith("blob:https://") && isAllowedSite(url.slice(5)) && !url.startsWith(BLOB_PREFIX);
 }
-// Reads a NetSuite page's blob PDF in that page (the opener first, then other tabs on the same
+// Chrome leaves a blob: tab's address out of the click (24/12/2026: the icon said NS? on Ship
+// Orders' PDFs), so ask the tab itself. Null where the Helper isn't let in.
+async function addressOf(tab) {
+  try {
+    const [res] = await withTimeout(chrome.scripting.executeScript({ target: { tabId: tab.id }, func: () => location.href }), 5000);
+    return (res && res.result) || null;
+  } catch {
+    return null;
+  }
+}
+// Reads a NetSuite page's blob PDF in its own tab (then the opener, then other tabs on the same
 // site) and returns it as a data: URL, or null.
 async function pdfFromBlob(tab) {
   const origin = new URL(tab.url.slice(5)).origin;
   const tabs = (await chrome.tabs.query({ url: origin + "/*" })).filter((t) => t.id !== tab.id);
   tabs.sort((a, b) => (b.id === tab.openerTabId) - (a.id === tab.openerTabId));
+  tabs.unshift(tab); // the PDF's own tab first (gone for all of them once the page that made it closes)
   for (const t of tabs) {
     try {
       const [res] = await withTimeout(
@@ -524,6 +535,7 @@ async function slipHashFor(url) {
 }
 chrome.action.onClicked.addListener(async (tab) => {
   if (pluginOff) return;
+  if (!tab.url) tab = Object.assign({}, tab, { url: (await addressOf(tab)) || undefined });
   // The tidied packing slip / picking ticket (its viewer page, or the PDF tab it opens as).
   if (tab.url && (tab.url.startsWith(VIEWER) || tab.url.startsWith(BLOB_PREFIX))) {
     checkHelper();
