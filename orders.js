@@ -9,7 +9,7 @@
 //   CUSTOMER / STORE     SO customer / TO destination ("Stores : Collins St." -> "Collins St.")
 //   STATE                ship-to state as a code (VIC, NSW...)
 //   COURIER              shipped fulfilment's method: Chill -> CHILL, StarTrack Road Express -> STE,
-//                        StarTrack Premium -> STP, Freeway -> FW, Click & Collect -> PICKUP
+//                        StarTrack Premium -> STP, Freeway -> FREEWAY, Click & Collect -> PICKUP
 //   CONNOTE #            Ready Freight consignment id (pickups: invoice number)
 //   PLT/CTN              Ready Freight packages (custbodyrsc_freight_packages_data, Carton/Pallet)
 //   SHIP DATE            order ship date
@@ -866,6 +866,8 @@
       const picked = window.nshTicketCode.couriers(ask.map((o) => ({ order: o, entity: info[o].customerId, state: info[o].state, city: info[o].city, zip: info[o].zip, address: info[o].address, via: info[o].via, viaName: info[o].viaName })), nw);
       cwsAll = cwsAll.map((r) => (r[4] ? r : r.slice(0, 4).concat(picked[r[1]] || "", r.slice(5))));
     }
+    // The tracker's COURIER cell says FREEWAY; sleeves and tickets keep FW (29/12/2026).
+    cwsAll = cwsAll.map((r) => (r[4] === "FW" ? r.slice(0, 4).concat("FREEWAY", r.slice(5)) : r));
     // From an order's page, PICK QTY is left empty too (not needed; the cell stays so WAVE lines up).
     const cws = opts && opts.fromOrder ? cwsAll.map((r) => r.slice(1).map((v, i) => (i === 8 ? "" : v))) : cwsAll;
     const retail = opts && opts.fromOrder ? retailRows(orders, info).map((r) => r.slice(2)) : retailRows(orders, info);

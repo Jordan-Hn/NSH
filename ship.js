@@ -178,6 +178,8 @@
       if (k && !COURIERS[k]) COURIERS[k] = rules;
     });
   });
+  // Copied tracker rows say FREEWAY (29/12/2026): read even where Settings only lists FW.
+  if (COURIERS.FW && !COURIERS.FREEWAY) COURIERS.FREEWAY = COURIERS.FW;
 
   // Once a tab has been hidden for about a minute, Chrome runs a timer set from inside another
   // timer (5 deep) only once a minute, so every wait in a run took up to 60 s (7/12/2026).
@@ -2549,6 +2551,8 @@
           return own.join("\t");
         }
         const cells = p.row.cells.slice();
+        // A courier we filled in: the tracker says FREEWAY, sleeves keep FW (29/12/2026).
+        if (p.picked && cells[p.row.connoteAt - 1] === "FW") cells[p.row.connoteAt - 1] = "FREEWAY";
         if (p.result === "done" && p.connote && p.row.connoteAt >= 0) {
           cells[p.row.connoteAt] = p.connote;
           if (p.row.dispatchedAt >= 0) cells[p.row.dispatchedAt] = "YES";
