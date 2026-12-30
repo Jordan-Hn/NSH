@@ -129,7 +129,7 @@
         if (j) any.push("OR");
         any.push(["memo", "startswith", "Givex Purchase Order " + n]);
       });
-      (window.nlapiSearchRecord("transferorder", null, [any, "AND", ["mainline", "is", "T"], "AND", ["trandate", "onorafter", "daysago730"]], [new window.nlobjSearchColumn("tranid"), new window.nlobjSearchColumn("memo")]) || []).forEach((r) => {
+      (lk().nlapiSearchRecord("transferorder", null, [any, "AND", ["mainline", "is", "T"], "AND", ["trandate", "onorafter", "daysago730"]], [new (lk().nlobjSearchColumn)("tranid"), new (lk().nlobjSearchColumn)("memo")]) || []).forEach((r) => {
         const n = (String(r.getValue("memo")).match(/Givex Purchase Order\s+(\d{9})\b/i) || [])[1];
         if (n && pos.includes(n) && !found[n]) found[n] = String(r.getValue("tranid")).toUpperCase();
       });
@@ -204,18 +204,18 @@
       });
       const base = [any, "AND", ["mainline", "is", "T"], "AND", ["type", "anyof", ["TrnfrOrd", "SalesOrd"]]];
       const cols = [
-        new window.nlobjSearchColumn("tranid"),
-        new window.nlobjSearchColumn("customform"),
-        new window.nlobjSearchColumn("type"),
-        new window.nlobjSearchColumn("transferlocation"),
-        new window.nlobjSearchColumn("shipstate"),
-        new window.nlobjSearchColumn("entity"),
-        new window.nlobjSearchColumn("shipcity"),
-        new window.nlobjSearchColumn("shipzip"),
-        new window.nlobjSearchColumn("shipaddress"),
-        new window.nlobjSearchColumn("shipmethod"),
+        new (lk().nlobjSearchColumn)("tranid"),
+        new (lk().nlobjSearchColumn)("customform"),
+        new (lk().nlobjSearchColumn)("type"),
+        new (lk().nlobjSearchColumn)("transferlocation"),
+        new (lk().nlobjSearchColumn)("shipstate"),
+        new (lk().nlobjSearchColumn)("entity"),
+        new (lk().nlobjSearchColumn)("shipcity"),
+        new (lk().nlobjSearchColumn)("shipzip"),
+        new (lk().nlobjSearchColumn)("shipaddress"),
+        new (lk().nlobjSearchColumn)("shipmethod"),
       ];
-      (window.nlapiSearchRecord("transaction", null, base, cols) || []).forEach((r) => {
+      (lk().nlapiSearchRecord("transaction", null, base, cols) || []).forEach((r) => {
         const o = (r.getValue("tranid") || "").toUpperCase();
         const want = TYPES[o.slice(0, 2)];
         if (!chunk.includes(o) || !want || r.getValue("type") !== want.search) return;
@@ -243,11 +243,11 @@
     Object.keys(info).forEach((o) => (byId[info[o].id] = o));
     const ids = Object.keys(byId);
     for (let i = 0; i < ids.length; i += 20) {
-      searchAll(ids.slice(i, i + 20), (some) => window.nlapiSearchRecord(
+      searchAll(ids.slice(i, i + 20), (some) => lk().nlapiSearchRecord(
         "transaction",
         null,
         [["type", "anyof", "Wave"], "AND", ["appliedtotransaction", "anyof", some]],
-        [new window.nlobjSearchColumn("tranid"), new window.nlobjSearchColumn("appliedtotransaction")]
+        [new (lk().nlobjSearchColumn)("tranid"), new (lk().nlobjSearchColumn)("appliedtotransaction")]
       )).forEach((r) => {
         const o = byId[r.getValue("appliedtotransaction")];
         const w = r.getValue("tranid");
@@ -268,7 +268,7 @@
     const found = {};
     if (!waves.length) return { text, found, missing: [] };
     if (typeof window.nlapiSearchRecord !== "function") return null;
-    const col = (n, j, s) => new window.nlobjSearchColumn(n, j || null, s || null);
+    const col = (n, j, s) => new (lk().nlobjSearchColumn)(n, j || null, s || null);
     const seen = {};
     for (let i = 0; i < waves.length; i += 10) {
       searchAll(waves.slice(i, i + 10), (some) => {
@@ -277,7 +277,7 @@
           if (j) any.push("OR");
           any.push(["numbertext", "is", w]);
         });
-        return window.nlapiSearchRecord("transaction", null, [["type", "anyof", "Wave"], "AND", ["mainline", "is", "F"], "AND", ["appliedtotransaction", "noneof", "@NONE@"], "AND", any], [col("tranid", null, "group"), col("tranid", "appliedtotransaction", "group"), col("line", null, "min")]);
+        return lk().nlapiSearchRecord("transaction", null, [["type", "anyof", "Wave"], "AND", ["mainline", "is", "F"], "AND", ["appliedtotransaction", "noneof", "@NONE@"], "AND", any], [col("tranid", null, "group"), col("tranid", "appliedtotransaction", "group"), col("line", null, "min")]);
       }).forEach((r) => {
         const w = String(r.getValue("tranid", null, "group"));
         const o = String(r.getValue("tranid", "appliedtotransaction", "group")).toUpperCase();
@@ -290,6 +290,9 @@
     return { text: swapped, found, missing: waves.filter((w) => !found[w]) };
   }
 
+  // The page the lookups run on, with some left (ticketcode.js, 30/12/2026).
+  const lk = () => (window.nshTicketCode && window.nshTicketCode.page ? window.nshTicketCode.page() : window);
+  const room = (n) => (window.nshTicketCode && window.nshTicketCode.room ? window.nshTicketCode.room(300 + 4 * (n || 0)) : Promise.resolve());
   // NetSuite gives at most 1000 rows per search and says nothing about the rest (8/12/2026: with 20
   // big orders, two that had a wave looked like they didn't). A full answer = ask again in halves.
   function searchAll(list, run) {
@@ -678,7 +681,8 @@
     panel.querySelector("#nsh-print-again").onclick = (e) => {
       e.target.disabled = true;
       e.target.textContent = "Checking...";
-      setTimeout(() => {
+      setTimeout(async () => {
+        await room(j.orders.length);
         let info = null;
         try {
           info = lookup(j.orders);
@@ -723,10 +727,15 @@
     return panel;
   }
 
-  function checkList(text) {
+  async function checkList(text) {
     const panel = getPanel();
     const box = panel.querySelector("#nsh-print-confirm");
     const btn = panel.querySelector("#nsh-print-check");
+    btn.disabled = true;
+    btn.textContent = "Checking...";
+    await room(text.split("\n").length);
+    btn.disabled = false;
+    btn.textContent = "Check List";
     let conv = null;
     try {
       conv = posToTOs(text);
@@ -1128,6 +1137,7 @@
   if (ON_WAVE_PAGES) {
     window.__nshTickets = {
       async ticketsPdf(orders, onProgress, dels, codes) {
+        await room(orders.length);
         if (typeof window.PDFLib === "undefined") throw new Error("the PDF tool didn't load. Reload the extension and refresh this page");
         window.__nshBusy = true;
         try {

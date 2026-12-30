@@ -323,7 +323,7 @@
         if (j) any.push("OR");
         any.push(["memo", "startswith", "Givex Purchase Order " + n]);
       });
-      (window.nlapiSearchRecord("transferorder", null, [any, "AND", ["mainline", "is", "T"], "AND", ["trandate", "onorafter", "daysago730"]], [new window.nlobjSearchColumn("tranid"), new window.nlobjSearchColumn("memo")]) || []).forEach((r) => {
+      (lk().nlapiSearchRecord("transferorder", null, [any, "AND", ["mainline", "is", "T"], "AND", ["trandate", "onorafter", "daysago730"]], [new (lk().nlobjSearchColumn)("tranid"), new (lk().nlobjSearchColumn)("memo")]) || []).forEach((r) => {
         const n = (String(r.getValue("memo")).match(/Givex Purchase Order\s+(\d{9})\b/i) || [])[1];
         if (n && pos.includes(n) && !found[n]) found[n] = String(r.getValue("tranid")).toUpperCase();
       });
@@ -560,11 +560,11 @@
         any.push(["tranid", "is", o]);
       });
       const res =
-        window.nlapiSearchRecord(
+        lk().nlapiSearchRecord(
           "transaction",
           null,
           [any, "AND", ["mainline", "is", "T"], "AND", ["type", "anyof", ["TrnfrOrd", "SalesOrd"]]],
-          [new window.nlobjSearchColumn("tranid"), new window.nlobjSearchColumn("transactionnumber"), new window.nlobjSearchColumn("transferlocation"), new window.nlobjSearchColumn("shipstate"), new window.nlobjSearchColumn("entity"), new window.nlobjSearchColumn("shipzip"), new window.nlobjSearchColumn("shipcity"), new window.nlobjSearchColumn("shipaddress"), new window.nlobjSearchColumn("shipmethod")]
+          [new (lk().nlobjSearchColumn)("tranid"), new (lk().nlobjSearchColumn)("transactionnumber"), new (lk().nlobjSearchColumn)("transferlocation"), new (lk().nlobjSearchColumn)("shipstate"), new (lk().nlobjSearchColumn)("entity"), new (lk().nlobjSearchColumn)("shipzip"), new (lk().nlobjSearchColumn)("shipcity"), new (lk().nlobjSearchColumn)("shipaddress"), new (lk().nlobjSearchColumn)("shipmethod")]
         ) || [];
       res.forEach((r) => {
         const tranid = (r.getValue("tranid") || "").toUpperCase();
@@ -592,6 +592,9 @@
   // item fulfilment and no wave). With no KBH lines, it's the warehouse with the most lines.
   // Returns { order: { id, name, mixed, other: ["item (warehouse)"] } }; other = what the wave leaves out.
   const isSleeve = (type, name) => type === "InvtPart" && /\bsleeves?\b/i.test(name || "");
+  // The page the lookups run on, with some left (ticketcode.js, 30/12/2026).
+  const lk = () => (window.nshTicketCode && window.nshTicketCode.page ? window.nshTicketCode.page() : window);
+  const room = (n) => (window.nshTicketCode && window.nshTicketCode.room ? window.nshTicketCode.room(300 + 4 * (n || 0)) : Promise.resolve());
   // NetSuite gives at most 1000 rows per search and says nothing about the rest (8/12/2026: with 20
   // big orders, two that had a wave looked like they didn't). A full answer = ask again in halves.
   function searchAll(list, run) {
@@ -609,11 +612,11 @@
     for (let i = 0; i < all.length; i += 40) {
       const chunk = all.slice(i, i + 40);
       const seen = {};
-      searchAll(chunk, (some) => window.nlapiSearchRecord(
+      searchAll(chunk, (some) => lk().nlapiSearchRecord(
         "transaction",
         null,
         [["internalid", "anyof", some], "AND", ["mainline", "is", "F"], "AND", ["item.type", "anyof", ["InvtPart", "Assembly", "Kit"]], "AND", ["quantity", "notequalto", "0"], "AND", ["closed", "is", "F"]],
-        [new window.nlobjSearchColumn("location"), new window.nlobjSearchColumn("type"), new window.nlobjSearchColumn("item"), new window.nlobjSearchColumn("type", "item"), new window.nlobjSearchColumn("quantity"), new window.nlobjSearchColumn("quantitypicked"), new window.nlobjSearchColumn("quantityshiprecv")]
+        [new (lk().nlobjSearchColumn)("location"), new (lk().nlobjSearchColumn)("type"), new (lk().nlobjSearchColumn)("item"), new (lk().nlobjSearchColumn)("type", "item"), new (lk().nlobjSearchColumn)("quantity"), new (lk().nlobjSearchColumn)("quantitypicked"), new (lk().nlobjSearchColumn)("quantityshiprecv")]
       )).forEach((r) => {
         const o = byId[r.getId()];
         const id = r.getValue("location");
@@ -664,8 +667,8 @@
     list.forEach((o) => (byId[ids[o]] = o));
     const idList = list.map((o) => ids[o]);
     for (let i = 0; i < idList.length; i += 200) {
-      const C = (n, j) => new window.nlobjSearchColumn(n, j);
-      const find = (some) => window.nlapiSearchRecord(
+      const C = (n, j) => new (lk().nlobjSearchColumn)(n, j);
+      const find = (some) => lk().nlapiSearchRecord(
         "transaction",
         null,
         [["internalid", "anyof", some], "AND", ["mainline", "is", "F"], "AND", ["item.type", "anyof", ["InvtPart", "Assembly"]], "AND", ["closed", "is", "F"]],
@@ -726,7 +729,7 @@
     const all = [];
     const idList = orders.map((o) => ids[o]);
     for (let i = 0; i < idList.length; i += 200) {
-      (window.nlapiSearchRecord("transaction", null, [["internalid", "anyof", idList.slice(i, i + 200)], "AND", ["mainline", "is", "T"]], [new window.nlobjSearchColumn("trandate")]) || []).forEach((r) => {
+      (lk().nlapiSearchRecord("transaction", null, [["internalid", "anyof", idList.slice(i, i + 200)], "AND", ["mainline", "is", "T"]], [new (lk().nlobjSearchColumn)("trandate")]) || []).forEach((r) => {
         const text = r.getValue("trandate");
         const time = text ? +window.nlapiStringToDate(text) : NaN;
         if (time) all.push({ text, time });
@@ -1028,11 +1031,11 @@
     // Small batches: results are one row per wave line, capped at 1000.
     for (let i = 0; i < ids.length; i += 20) {
       const res = searchAll(ids.slice(i, i + 20), (some) =>
-        window.nlapiSearchRecord(
+        lk().nlapiSearchRecord(
           "transaction",
           null,
           [["type", "anyof", "Wave"], "AND", ["appliedtotransaction", "anyof", some]],
-          [new window.nlobjSearchColumn("tranid"), new window.nlobjSearchColumn("appliedtotransaction")]
+          [new (lk().nlobjSearchColumn)("tranid"), new (lk().nlobjSearchColumn)("appliedtotransaction")]
         ));
       res.forEach((r) => {
         const order = byId[r.getValue("appliedtotransaction")];
@@ -1630,7 +1633,12 @@
         showLast = true;
         updateJob((j) => j && delete j.dismissed).then(() => renderPanel(true));
       };
-    panel.querySelector("#nsh-wave-check").onclick = (e) => {
+    panel.querySelector("#nsh-wave-check").onclick = async (e) => {
+      e.target.disabled = true;
+      e.target.textContent = "Checking...";
+      await room(ta.value.split("\n").length);
+      e.target.disabled = false;
+      e.target.textContent = "Check List";
       if (restore) (restore.closest("p") || restore).remove(); // a new list replaces the old job
       const box = panel.querySelector("#nsh-wave-confirm");
       let conv = null;
@@ -1860,6 +1868,7 @@
                 return renderPanel();
               }
               go.disabled = true;
+              await room(found_.length);
               // Waved since Check List (8/12/2026, the list was left open or someone else did it):
               // untick those too and stop here, before anything is committed or created.
               let now = {};

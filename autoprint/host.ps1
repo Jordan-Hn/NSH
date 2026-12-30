@@ -92,6 +92,26 @@ function Handle-Request($req) {
         }
         return $true
     }
+    # Label code (ZPL), sent as it is to the label printer (31/12/2026).
+    if ($req.cmd -eq 'print-zpl') {
+        try {
+            $zpl = ([string]$req.zpl).Trim()
+            if ($zpl -notmatch '^\^XA' -or $zpl -notmatch '\^XZ$' -or [regex]::Matches($zpl, '\^XA').Count -ne [regex]::Matches($zpl, '\^XZ').Count) { throw 'the label code is incomplete.' }
+            $printer = Get-Setting 'LabelPrinter' ''
+            if (-not $printer) { throw 'no label printer is picked in Helper > Settings.' }
+            if ((Get-PrinterNames) -notcontains $printer) { throw "there's no printer called $printer on this PC." }
+            . (Join-Path $here 'RawPrint.ps1')
+            $job = [NshRawPrint]::Send($printer, 'Crown labels', [Text.Encoding]::ASCII.GetBytes($zpl + "`r`n"))
+            $n = [regex]::Matches($zpl, '\^PQ').Count
+            Add-Content -Path (Join-Path $here 'AutoPrint.log') -Encoding UTF8 -Value ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss.fff') + "  LABEL CODE -> $printer ($n labels, job $job)")
+            Send-Message @{ reply = 'print-zpl'; id = $req.id; ok = $true; printer = $printer }
+        } catch {
+            $why = $_.Exception.Message
+            if ($_.Exception.InnerException) { $why = $_.Exception.InnerException.Message }
+            Send-Message @{ reply = 'print-zpl'; id = $req.id; ok = $false; error = $why }
+        }
+        return $true
+    }
     return $false
 }
 

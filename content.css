@@ -577,3 +577,6 @@ tr.nsh-pick-message > td { padding: 24px 16px !important; font-size: 14px; color
 .nsh-ship-changed { border-bottom: 1px dotted #888; cursor: help; }
 .nsh-wave-table td.nsh-ticket-had { color: #b45f06; font-weight: 600; min-width: 110px; }
 .nsh-wave-table td.nsh-ticket-had ~ td:last-child:not(:empty) { min-width: 190px; }
+.nsh-wave-open { color: #b00020; font-weight: 700; }
+td .nsh-wave-open { display: block; font-size: 14px; }
+.nsh-ship-wave { margin-top: 4px; font-weight: 600; max-width: 100%; }

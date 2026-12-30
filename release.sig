@@ -1,5 +1,5 @@
 {
-    "version":  "0.32.123",
+    "version":  "0.32.128",
     "files":  [
                   {
                       "path":  "autobill.js",
@@ -187,7 +187,7 @@
                   },
                   {
                       "path":  "autoprint\\host.ps1",
-                      "sha256":  "3ADFDDC38CA9FAE58CF533D9876C5FA9B8EB95EA5D7411AEDFE8F24B931EA724"
+                      "sha256":  "B486E4E933FB76FBB7E709E132CB30881CC50FC3F36866B121CD9729E028688A"
                   },
                   {
                       "path":  "autoprint\\licenses\\GPL-2.0.txt",
@@ -200,6 +200,10 @@
                   {
                       "path":  "autoprint\\NOTICE.txt",
                       "sha256":  "46F143FD6C3924D8FB6E7DFCFAEDB527FBF9740689BEDAB1C6CA1EAEE3AD800A"
+                  },
+                  {
+                      "path":  "autoprint\\RawPrint.ps1",
+                      "sha256":  "4D3F98283E27C753CF804F82D5F84401935FBD3F0EF58BDEAD9D5D75898F4D13"
                   },
                   {
                       "path":  "autoprint\\Register-Host.ps1",
@@ -235,7 +239,7 @@
                   },
                   {
                       "path":  "background.js",
-                      "sha256":  "37BD0F8F73EBA38656202FF87BF6ADB785D0A4176CC27F411764B8C677976D7C"
+                      "sha256":  "8D07C250674D50ED229C0CDC188339C4D9281F7FEEAD48761E08FEC29B86D563"
                   },
                   {
                       "path":  "billsaved.js",
@@ -255,11 +259,15 @@
                   },
                   {
                       "path":  "content.css",
-                      "sha256":  "8117002B56FD8CB07A000E41D296A62DA03A1A8DA5D0A0BF5CBA42BBB1DE55E3"
+                      "sha256":  "D80F10A8F462C9F98DFBC26B6F08214A883BDF0A37D7E04E816781EEF4FB40B7"
                   },
                   {
                       "path":  "content.js",
                       "sha256":  "10E33ACF70323404AF6D239F14D15DBDD72D7C6A0F2DA45939F41A12811266C3"
+                  },
+                  {
+                      "path":  "crown.js",
+                      "sha256":  "33E4132C4438EAE5634FD4E45873CF78BD188B43D534B3F720849156C2C56C37"
                   },
                   {
                       "path":  "icons\\icon128.png",
@@ -295,7 +303,7 @@
                   },
                   {
                       "path":  "manifest.json",
-                      "sha256":  "654AFC08EB9380180FDD6BC4041FDCA04AB03977060150A722B679CA7C8A6B3E"
+                      "sha256":  "84B2509F8BF9015A72210B1A41B36D8F20A233898870A5D0AE5E9489533AFD33"
                   },
                   {
                       "path":  "orders.js",
@@ -303,7 +311,7 @@
                   },
                   {
                       "path":  "print.js",
-                      "sha256":  "58B63B1D39CD975E84F0FE4881E9C9F14C22BF9F2D49FCA8FD154BB01B8BAF17"
+                      "sha256":  "37C5EAD062165FF900DFF0B1255802790AA9081599CA0944B4A0C78A824A1E3C"
                   },
                   {
                       "path":  "settings.html",
@@ -315,7 +323,7 @@
                   },
                   {
                       "path":  "ship.js",
-                      "sha256":  "A557BA59A77F877E425D9FE57F5FDF586A1D3A6BC6879351BE2337EB2F3C3C9C"
+                      "sha256":  "83068046D362EFF40A8A1F3C26E531AA85009B8BD5557510CACA61B72033DFAE"
                   },
                   {
                       "path":  "slip.html",
@@ -331,16 +339,16 @@
                   },
                   {
                       "path":  "ticketcode.js",
-                      "sha256":  "FE035CEF8E2B83A558BE57F0AFCD12F7171C6992326CD2B7E1D077159FE0DEE8"
+                      "sha256":  "C3131A1AF828AFFBA29125297C98CED3C08B015A4019009EE42E55844177FAC3"
                   },
                   {
                       "path":  "VERSION.txt",
-                      "sha256":  "535DF5D73F0C2B1A7E401EEC511287B8A1713F9B361A54DFF7608D1377D1ABEA"
+                      "sha256":  "08BA1558C41871EA1148A45A8D917BD2B2FAE41F11700C7BCA7B2AF4BB84AFA7"
                   },
                   {
                       "path":  "waves.js",
-                      "sha256":  "006ACDD001969DB928840D8B1C62186F7FB439D53D6B0DAE2C794EDF513E2863"
+                      "sha256":  "191496505A24CA8ADE6025AE49FDB36B4B30339849A7B66DA8B25AF83E31E005"
                   }
               ],
-    "signature":  "qDHYSxYDk2mnVLz7W+NHchyluLdt8tpKGAofAleOh/5Pzw8qHJA9wsTLtgP4sgj1ZEIktKWj8MHeSMfup6mjkoSTlE/c0lucnyddcgy4iiYkSjzGUtddzFYk6x7gvaYwDwT6zYtJnx25wDKF27w3YsUEtAl9PUFjWrazuGofauBthY+6vEuBDZR3mX+R6G3sTPV+JznUmdGnzMTfh5yhhderw+E4A4bjUYsxeLr6Ju7R0Uf2/f7sm0nNqVKYvSwPNiT1cavBoiUUQA1ZHLs4OOngEQS5XfHGhO6GcjyFfbrEnBDTIHQWRYuXQWU9tblTRlnbzn6SnDv1HhjziYDQMRCoGRLEN6rOzq6UQgDdFuv1mTyRbAOhMjCZx+R6UfQG+SOuW9jhTHMUxJeAaDz9sop0+t6IuYr45Rvu6mzRlwNdrUr1148uno59O5/fyu3E0EHZYGs/i3ScZZgzgDimnGt2Y+piIFqKwem3axQCJoRNX8cevG2BqCKgFUFzkzzY"
+    "signature":  "ViZjIeu9kf414gFg0tE7YdQ5nInANgxXOldLw7nHaHhkhVdj27/95RQXInB7xKelA2BXwSciviQiRY/oupX0ap68hXMlurrqeLsuMsPw1BK78rco8P0N+ZgItKUo6zkIqQIEXdY2EsUyvV/CXanSv2kTo7Om8U2xTWgoJdFpKEdSfIprJsjjn22Gp7wnSHSPfv88HoFkg6hOG5Y0Yeh5QkkHBaNmRdKZcwZYOpYVnOSe+K1innaeXxAjfia86/fEWhwmsoQpDt8WbJRZB3PjQvHyvV2BsZ5LvEK6MNwAjbyefmiQw37mzLHoLHkxI/SIDIAVKyp2L+enGT8u36sF9QPfZXWfekynjltDxU4BnZgTMPudzm/bdPN+NKsy8FCoUbH88GD5jt39Cy5re+RHbWw4iJPVn747TvGHD7gsOleu8NGhZZEbS9cdUeh/r0nH7qVu8pm4ItKderw2QVR067hL9YqVevTnhfjm8CAVFklmKkOkivlcCB4ub+Li4q+8"
 }

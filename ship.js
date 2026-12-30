@@ -2432,6 +2432,49 @@
     }
     return out;
   }
+  // Pick tasks that would be closed short (30/12/2026: two at 0 were marked Done before anyone could
+  // adjust them): not started, or collected with some missing. Lines the picker already marked Done
+  // short are settled, so they don't count. [{ id, item, picked, of }]
+  async function shortTasks(waveId, orderId) {
+    const out = [];
+    const seen = new Set();
+    for (const r of search("picktask", [["wavename", "anyof", waveId], "AND", ["status", "anyof", ["READY", "INPROGRESS"]]], [col("status"), col("item"), col("totalpickedquantity"), col("totalremainingquantity")])) {
+      const id = String(r.getId());
+      const left = Number(r.getValue("totalremainingquantity")) || 0;
+      const ready = r.getValue("status") === "READY";
+      if (seen.has(id) || !(ready || left > 0)) continue;
+      seen.add(id);
+      if (!ready) {
+        await freshLookups(300);
+        const t = ns().nlapiLoadRecord("picktask", id);
+        let open = false;
+        for (let i = 1; i <= t.getLineItemCount("pickactions"); i++)
+          if (String(t.getLineItemValue("pickactions", "ordernumber", i)) === String(orderId) && t.getLineItemValue("pickactions", "status", i) !== "DONE") open = true;
+        if (!open) continue;
+      }
+      const picked = Number(r.getValue("totalpickedquantity")) || 0;
+      out.push({ id, item: r.getText("item") || "pick task " + id, picked, of: picked + left });
+    }
+    return out;
+  }
+  const shortText = (x) => x.item + " (" + x.picked + " of " + x.of + ")";
+  const shortList = (list) => list.slice(0, 4).map(shortText).join(", ") + (list.length > 4 ? " and " + (list.length - 4) + " more" : "");
+  // On the check list, for a wave that isn't finished: what's wrong, and mark it Done or leave it.
+  const OLD_WAVE_NOTE = /its Ready and Picked pick tasks get marked Done first/;
+  const waveWhy = (p) =>
+    p.short ? "Not fully picked: " + shortList(p.short)
+      : p.waveCheck === "failed" ? "Its pick tasks couldn't be checked"
+      : p.waveCheck === "closed" ? "Its pick tasks are all Done but there's no item fulfilment. It may need a new wave"
+      : "Everything's collected, it just needs marking Done";
+  function waveHtmlFor(p, i, on) {
+    const links = p.short && p.short.map((x) => '<a href="/app/accounting/wms/picktask/picktask.nl?id=' + encodeURIComponent(x.id) + '&e=T" target="_blank" class="dottedlink">' + esc(shortText(x)) + "</a>").join(", ");
+    return (
+      '<span class="nsh-wave-open">Wave ' + esc(p.rec.wave) + " isn't finished</span>" +
+      (links ? "Not fully picked: " + links + ". To adjust, click " + (p.short.length > 1 ? "one" : "it") + ", then Check List again." : esc(waveWhy(p)) + ".") +
+      '<br><select class="nsh-ship-wave" data-i="' + i + '" aria-label="Wave for ' + esc(p.row.so) + '"><option value="1"' + (on ? " selected" : "") + ">" + (p.short ? "Mark Done as it is, and ship" : "Mark the wave Done, and ship") + '</option><option value=""' + (on ? "" : " selected") + ">Leave the wave, don't ship</option></select>"
+    );
+  }
+
   // The staging bin for collected lines: where the order's other lines went, else the store's own
   // ("staging HIGHPOINT"), else "staging aCWS". "" = none found.
   function stagingBin(used, store, location) {
@@ -2458,6 +2501,12 @@
         throw step("Not picked", tasks.length
           ? "nothing on wave " + p.rec.wave + " has been picked, so it was left alone. Pick it first, then Retry"
           : "wave " + p.rec.wave + " was closed with nothing picked. The order needs a new wave");
+    }
+    // Short ones are only closed when the order was ticked knowing about them.
+    if (p.rec.waveId) {
+      const ok = p.shortOk || [];
+      const short = (await shortTasks(p.rec.waveId, p.rec.id)).filter((x) => !ok.includes(x.id));
+      if (short.length) throw step("Not fully picked", shortList(short) + ". Nothing was changed. Adjust the pick task" + (short.length > 1 ? "s" : "") + ", then Retry. To send it as it is, paste it again and pick Mark Done as it is");
     }
     const got = p.rec.waveId ? await collectedTasks(p.rec.waveId, p.rec.id) : { ids: [], bins: new Set(), stuck: 0 };
     const ids = got.ids.concat(tasks.map((t) => t.getId()).filter((id) => !got.ids.includes(id)));
@@ -3199,6 +3248,26 @@
       const m = p.action === "ship" && !p.push && !p.custom && kept.method[p.row.so];
       if (m) useMethod(p, m);
     });
+    // Store orders whose wave isn't finished get a choice on their row (30/12/2026): mark it Done,
+    // or leave it. Anything not fully picked starts on leave it, so it can be adjusted first.
+    for (const p of plans) {
+      if (p.action !== "ship" || !p.finishWave || !p.rec.waveId) continue;
+      p.waveCheck = "ready";
+      try {
+        const list = await shortTasks(p.rec.waveId, p.rec.id);
+        if (list.length) p.short = list;
+        else if (!p.iff && !search("picktask", [["wavename", "anyof", p.rec.waveId], "AND", ["status", "anyof", ["READY", "INPROGRESS"]]], [col("status")]).length) p.waveCheck = "closed";
+      } catch (err) {
+        console.warn("[NetSuite Helper] pick tasks not checked", err);
+        p.waveCheck = "failed";
+      }
+      p.hold = !!p.short || p.waveCheck !== "ready";
+      p.warn = p.warn.filter((w) => !OLD_WAVE_NOTE.test(w));
+    }
+    if (turn !== checkTurn) return;
+    const startOff = (p) => !!p.hold && !(kept.on || {})[p.row.so];
+    const isOn = (p) => !startOff(p) && !kept.off[p.row.so];
+    const openWaves = plans.filter((p) => p.action === "ship" && p.waveCheck);
     const picked = plans.filter((p) => p.picked && p.action === "ship");
     const toShip = plans.filter((p) => p.action === "ship");
     const flagged = plans.filter((p) => p.action === "flag" && !canFill(p) && !p.askUnit && !canAddDate(p));
@@ -3216,6 +3285,7 @@
     const doneCells = (p) =>
       !doneCols ? "" : "<td>" + (p.done && p.done.connote ? copyable(p.done.connote) : "") + "</td><td>" + (p.done && p.done.invoice ? copyable(p.done.invoice.tranid) : "") + "</td>";
     box.innerHTML = waveHtml +
+      (openWaves.length ? '<p class="nsh-wave-open">' + (openWaves.length === 1 ? "1 order's wave isn't finished. Choose what to do with it on its row." : openWaves.length + " orders have a wave that isn't finished. Choose what to do on each row.") + "</p>" : "") +
       '<table class="nsh-wave-table"><tr><th>' +
       // Select-all box (2/12/2026): ticks or unticks every order that can ship; a dash when only some are.
       (plans.some((p) => p.action === "ship") ? '<label class="nsh-th-all"><input type="checkbox" class="nsh-ship-all" checked title="Tick or untick them all"> Ship</label>' : "Ship") +
@@ -3224,8 +3294,8 @@
         .map(
           (p, i) =>
             // Ship tick box (25/11/2026): ticked to start; untick to leave an order out of this run.
-            '<tr data-i="' + i + '" data-so="' + esc(p.row.so) + '" class="' + (p.action === "flag" ? "nsh-wave-bad" : p.action === "skip" ? "nsh-wave-wait" : "") + (shaded(p) ? " nsh-ship-mixed" : "") + '"><td>' +
-            (p.action === "ship" ? '<input type="checkbox" class="nsh-ship-pick" checked aria-label="Ship ' + esc(p.row.so) + '">' : "") +
+            '<tr data-i="' + i + '" data-so="' + esc(p.row.so) + '" class="' + (p.action === "flag" ? "nsh-wave-bad" : p.action === "skip" ? "nsh-wave-wait" : p.waveCheck ? "nsh-wave-again" : "") + (shaded(p) ? " nsh-ship-mixed" : "") + '"><td>' +
+            (p.action === "ship" ? '<input type="checkbox" class="nsh-ship-pick"' + (startOff(p) ? "" : " checked") + ' aria-label="Ship ' + esc(p.row.so) + '">' : "") +
             "</td><td>" + orderLink(p) + (p.done && p.done.iff ? ' <a href="/app/accounting/transactions/itemship.nl?id=' + esc(p.done.iff.id) + '" target="_blank">' + esc(p.done.iff.tranid) + "</a>" : "") + "</td><td>" + esc(p.nsCustomer || p.row.customer) +
             "</td><td>" + (fills[i] ? fills[i].courier : p.noPkgs && !p.done ? noPkgSelect(p, i, NO_PKGS) + (p.action === "ship" ? "<br>No packages: marked Shipped and billed" : "") : p.done ? esc(p.done.method) : methodCell(p, i)) + (fills[i] ? "" : p.push ? "<br>Store order, no packages: marked Shipped only. Add packages to send it on a courier" : p.done ? "" : p.row.isTO ? "<br>Store order: packing slip, not billed" : p.interflora ? (p.paper === "both" ? "<br>Packing slip and invoice" : "<br>Packing slip, not invoice") : "") +
             "</td><td>" + (fills[i] ? fills[i].pkgs : canEditPkgs(p) && text.indexOf(p.row.raw) >= 0 ? pkgPicker("nsh-ship-pkg-edit", i, p.row.qtyText, p.row.so) : canAddPkgs(p) && text.indexOf(p.row.raw) >= 0 ? pushPicker(p, i) : esc(pkgText(p.row))) + '</td><td class="nsh-ship-sleeve">' + esc(p.action === "ship" || p.done ? p.code : "") + "</td>" + doneCells(p) + '<td><span class="nsh-ship-status">' +
@@ -3234,7 +3304,7 @@
               : p.done
               ? "Already done"
               : p.action === "ship"
-              ? notesHtml(p)
+              ? (p.waveCheck ? waveHtmlFor(p, i, isOn(p)) + (p.warn.length || p.picked ? "<br>" + notesHtml(p) : "") : notesHtml(p))
               : canAddDate(p) && text.indexOf(p.row.raw) >= 0
               ? 'No delivery date. Pick it: <input type="date" class="nsh-ship-del" data-i="' + i + '" aria-label="Delivery date for ' + esc(p.row.so) + '">'
               : esc((p.askUnit ? "" : p.action === "flag" ? "Not shipped: " : "Skipped: ") + p.why)) + "</span>" +
@@ -3262,13 +3332,16 @@
           (toShip.some((p) => p.row.isTO && !p.push)
             ? '<label class="nsh-print-stamp"><input type="checkbox" id="nsh-ship-toslips"' + (toSlipsOn() ? " checked" : "") + "> Print packing slips for store orders</label>"
             : "") +
-          '<div class="nsh-wave-actions"><button type="button" class="nsh-primary" id="nsh-ship-go">' + (toShip.every((p) => p.row.isTO) ? "Ship " : "Ship and Bill ") + toShip.length + " Order" + (toShip.length > 1 ? "s" : "") + "</button></div>"
+          '<div class="nsh-wave-actions"><button type="button" class="nsh-primary" id="nsh-ship-go">' + (toShip.every((p) => p.row.isTO) ? "Ship " : "Ship and Bill ") + toShip.filter((p) => !startOff(p)).length + " Order" + (toShip.filter((p) => !startOff(p)).length === 1 ? "" : "s") + "</button></div>"
         : '<p class="nsh-wave-warn">Nothing to ship in this list.</p>');
     const msgs = [];
     // Checking again after a change doesn't repeat orders already listed (12/12/2026).
     const newFlags = flagged.filter((p) => !seenWarn.has("flag|" + p.row.so + "|" + p.why));
     flagged.forEach((p) => seenWarn.add("flag|" + p.row.so + "|" + p.why));
     if (newFlags.length) msgs.push("Not shipped (do these by hand):\n" + newFlags.map((p) => "  " + p.row.so + ": " + p.why).join("\n"));
+    const newWaves = openWaves.filter((p) => !seenWarn.has("wave|" + p.row.so + "|" + waveWhy(p)));
+    newWaves.forEach((p) => seenWarn.add("wave|" + p.row.so + "|" + waveWhy(p)));
+    if (newWaves.length) msgs.push("WAVE NOT FINISHED (choose what to do on the row):\n" + newWaves.map((p) => "  " + p.row.so + ", wave " + p.rec.wave + ": " + waveWhy(p) + ". " + (isOn(p) ? "Set to mark it Done and ship" : "Left alone for now")).join("\n"));
     if (warned.length) msgs.push("Check these before you start:\n" + warned.map((p) => "  " + p.row.so + ": " + p.warn.join("; ")).join("\n"));
     const tell = picked.filter((p) => !kept.told);
     if (tell.length) msgs.push("No courier pasted, so one was picked. Change it under Method if it's wrong:\n" + tell.map((p) => "  " + p.row.so + ": " + p.picked).join("\n"));
@@ -3325,9 +3398,10 @@
     };
     // What's been changed on the other rows is kept through the check (boxes, methods, unticked orders).
     const recheck = (p, tr, fill) => {
-      const keep = { fill: {}, method: {}, off: {}, told: true, applied: p.row.so, seenWarn };
+      const keep = { fill: {}, method: {}, off: {}, on: {}, told: true, applied: p.row.so, seenWarn };
       plans.forEach((x, n) => {
         const r = box.querySelector('tr[data-i="' + n + '"]');
+        if (r && x.hold && (r.querySelector(".nsh-ship-pick") || {}).checked) keep.on[x.row.so] = true;
         if (!r || x === p) return;
         const pk = r.querySelector(".nsh-ship-fill-pkg");
         const co = r.querySelector(".nsh-ship-fill-cour");
@@ -3446,22 +3520,37 @@
     box.querySelectorAll(".nsh-ship-pick").forEach((cb) => {
       const tr = cb.closest("tr");
       const status = tr.querySelector(".nsh-ship-status");
-      const ready = status.textContent;
+      const ready = status.innerHTML;
+      const wave = tr.querySelector(".nsh-ship-wave"); // the row's choice and its Ship tick go together
+      if (wave)
+        wave.addEventListener("change", () => {
+          if (cb.checked === !!wave.value) return;
+          cb.checked = !!wave.value;
+          cb.dispatchEvent(new Event("change"));
+        });
       cb.addEventListener("change", () => {
-        tr.classList.toggle("nsh-ship-left-out", !cb.checked);
-        status.textContent = cb.checked ? ready : "Left out";
+        if (wave) wave.value = cb.checked ? "1" : "";
+        else {
+          tr.classList.toggle("nsh-ship-left-out", !cb.checked);
+          if (cb.checked) status.innerHTML = ready;
+          else status.textContent = "Left out";
+        }
         const list = ticked();
         if (go) go.textContent = (list.length && list.every((x) => x.row.isTO) ? "Ship " : "Ship and Bill ") + list.length + " Order" + (list.length === 1 ? "" : "s");
       });
     });
     const picks = [...box.querySelectorAll(".nsh-ship-pick")];
     const shipAll = box.querySelector(".nsh-ship-all");
+    const isShort = (cb) => !!plans[+cb.closest("tr").dataset.i].hold;
     const syncAll = () => {
       if (!shipAll) return;
-      const n = picks.filter((cb) => cb.checked).length;
-      shipAll.checked = n === picks.length;
-      shipAll.indeterminate = n > 0 && n < picks.length;
+      // Orders not fully picked are only ticked one by one.
+      const some = picks.filter((cb) => !isShort(cb));
+      const n = some.filter((cb) => cb.checked).length;
+      shipAll.checked = !!some.length && n === some.length;
+      shipAll.indeterminate = n > 0 && n < some.length;
     };
+    syncAll();
     picks.forEach((cb) => cb.addEventListener("change", syncAll));
     // Joined orders are ticked and unticked together.
     picks.forEach((cb) => {
@@ -3480,7 +3569,7 @@
     if (shipAll)
       shipAll.onchange = () => {
         picks.forEach((cb) => {
-          if (cb.checked === shipAll.checked) return;
+          if (cb.checked === shipAll.checked || (shipAll.checked && isShort(cb))) return;
           cb.checked = shipAll.checked;
           cb.dispatchEvent(new Event("change"));
         });
@@ -3507,6 +3596,7 @@
       go.onclick = () => {
         const list = ticked();
         if (!list.length) return alert("Ship orders: no orders are ticked.");
+        list.forEach((p) => p.short && (p.shortOk = p.short.map((x) => x.id)));
         plans.forEach((p) => {
           if (p.action === "ship" && !list.includes(p)) Object.assign(p, { action: "skip", why: "Left out of this run" });
         });
@@ -3866,6 +3956,8 @@
           });
           // So does the store-order packing slip choice.
           fresh.forEach((x) => x.row.isTO && (x.noToSlip = !toSlipsOn()));
+          // And the orders ticked to go out short.
+          plans.filter((x) => x.shortOk).forEach((old) => fresh.filter((x) => x.row.so === old.row.so).forEach((x) => (x.shortOk = old.shortOk)));
           // Methods picked in the dropdown before the dry run carry over too.
           plans.filter((x) => x.methodChosen).forEach((old) => {
             const x = fresh.find((f) => f.row.so === old.row.so && f.action === "ship" && !f.push && !f.custom);
@@ -3908,7 +4000,7 @@
   // ---------- start ----------
 
   if (window.__nshShipTest) {
-    Object.assign(window.__nshShipTest, { customOnly, noPkgSelect, joinPairs, pkgParts, pkgWrite, addWaveOrders, monthFirst, addDate, canAddDate, addPkgs, pushPicker, canAddPkgs, pkgPicker, pkgValue, unjoined, mergedPairs, mergedFromHtml, useMergeInfo, unquoteCells, pairJoined, notesHtml, shaded, rememberPairs, billAndPrint, changedWords, noteHtml, shortName, fitPhone, fitLines, fitToCourier, limitsOf, courierOfMethod, parseRows, methodFor, sleeveCode, pkgFor, sameCustomer, plan, pasteBack, family, stateFromPostcode, badState, stateCodeOf, fixState, openPage, nextLoad, formReady, readFulfilment, saveFulfilment, waitConnote, runOrder, shipAsCustom, billInBackgroundTab, canFill, filledLine, planList, rightState, followState, courierBlank, useMethod, queuePrint, flushPrints, mergeForManual, restoreJob, leftToDo, chillCheck, suburbKey, anyPicked, collectedTasks, stagingBin, waitSettled, finishWave });
+    Object.assign(window.__nshShipTest, { customOnly, noPkgSelect, joinPairs, pkgParts, pkgWrite, shortTasks, waveHtmlFor, addWaveOrders, monthFirst, addDate, canAddDate, addPkgs, pushPicker, canAddPkgs, pkgPicker, pkgValue, unjoined, mergedPairs, mergedFromHtml, useMergeInfo, unquoteCells, pairJoined, notesHtml, shaded, rememberPairs, billAndPrint, changedWords, noteHtml, shortName, fitPhone, fitLines, fitToCourier, limitsOf, courierOfMethod, parseRows, methodFor, sleeveCode, pkgFor, sameCustomer, plan, pasteBack, family, stateFromPostcode, badState, stateCodeOf, fixState, openPage, nextLoad, formReady, readFulfilment, saveFulfilment, waitConnote, runOrder, shipAsCustom, billInBackgroundTab, canFill, filledLine, planList, rightState, followState, courierBlank, useMethod, queuePrint, flushPrints, mergeForManual, restoreJob, leftToDo, chillCheck, suburbKey, anyPicked, collectedTasks, stagingBin, waitSettled, finishWave });
     return;
   }
   // For checking the suburb/postcode rules against the live Chill list (read-only).

@@ -31,6 +31,49 @@
   // The page the look-ups run on: Ship Orders lends its own, as each page only allows so many.
   let nw = window;
   const col = (n, s) => new nw.nlobjSearchColumn(n, null, s || null);
+
+  // NetSuite lets each page do only about 100 lookups until it's refreshed (1000 units, 10 each).
+  // Wave Creation and Ticket Printing did them all on their own page and ran out ("Script Execution
+  // Usage Limit Exceeded" when sending tickets, 30/12/2026). As in Ship Orders and orders.js, a
+  // hidden NetSuite page takes over when it runs low: await room(units) before a batch of lookups,
+  // and page() is the one to use (columns have to be made in the same page).
+  let spare = null; // { frame, w }
+  let spareComing = null;
+  const unitsLeft = (w) => {
+    try {
+      return Number(w.nlapiGetContext().getRemainingUsage());
+    } catch (e) {
+      return w === window ? 1000 : 0; // can't tell: use this page, as before
+    }
+  };
+  const page = () => (spare && unitsLeft(spare.w) > unitsLeft(window) ? spare.w : window);
+  function room(units) {
+    if (unitsLeft(page()) >= Math.min(900, units)) return Promise.resolve();
+    if (!spareComing)
+      spareComing = loadSpare().catch(() => {}).then(() => {
+        spareComing = null;
+      });
+    return spareComing;
+  }
+  async function loadSpare() {
+    const frame = document.createElement("iframe");
+    const stamp = "nshlookups=" + Date.now();
+    frame.style.display = "none";
+    frame.src = "/app/common/search/search.nl?searchtype=Transaction&" + stamp;
+    document.body.appendChild(frame);
+    for (let i = 0; i < 240; i++) {
+      await new Promise((r) => setTimeout(r, 250));
+      try {
+        const w = frame.contentWindow;
+        if (!w.location.search.includes(stamp) || w.document.readyState !== "complete" || !w.nlapiSearchRecord || !(unitsLeft(w) > 0)) continue;
+        const old = spare;
+        spare = { frame, w };
+        if (old) old.frame.remove();
+        return;
+      } catch (e) {}
+    }
+    frame.remove();
+  }
   const anyIs = (field, values) => values.reduce((a, v) => a.concat(a.length ? ["OR"] : [], [[field, "is", v]]), []);
 
   // ---------- Ship Via ----------
@@ -386,8 +429,14 @@
   }
   // The code stamped on a ticket: Chill is the state. { order: { code, from } }
   function codes(list) {
-    list = withRightStates(list);
-    const got = decide(list);
+    let got;
+    try {
+      nw = page();
+      list = withRightStates(list);
+      got = decide(list);
+    } finally {
+      nw = window;
+    }
     const out = {};
     list.forEach((x) => {
       const p = got[x.order];
@@ -422,15 +471,15 @@
     const out = {};
     const byId = {};
     Object.keys(ids).forEach((o) => (byId[ids[o]] = o));
-    const col = (n, j) => new window.nlobjSearchColumn(n, j || null);
+    const col = (n, j) => new (page().nlobjSearchColumn)(n, j || null);
     const all = Object.keys(byId);
     for (let i = 0; i < all.length; i += 50)
-      (window.nlapiSearchRecord("transaction", null, [["internalid", "anyof", all.slice(i, i + 50)], "AND", ["mainline", "is", "T"], "AND", ["printedpickingticket", "is", "T"]], [col("tranid")]) || []).forEach((r) => {
+      (page().nlapiSearchRecord("transaction", null, [["internalid", "anyof", all.slice(i, i + 50)], "AND", ["mainline", "is", "T"], "AND", ["printedpickingticket", "is", "T"]], [col("tranid")]) || []).forEach((r) => {
         if (byId[r.getId()]) out[byId[r.getId()]] = { when: "", who: "" };
       });
     // 1000 rows a search at most: a full answer = ask again in halves.
     const notes = (some) => {
-      const res = window.nlapiSearchRecord("transaction", null, [["internalid", "anyof", some], "AND", ["mainline", "is", "T"], "AND", ["systemnotes.type", "is", "F"]], [col("field", "systemnotes"), col("date", "systemnotes"), col("name", "systemnotes"), col("newvalue", "systemnotes")]) || [];
+      const res = page().nlapiSearchRecord("transaction", null, [["internalid", "anyof", some], "AND", ["mainline", "is", "T"], "AND", ["systemnotes.type", "is", "F"]], [col("field", "systemnotes"), col("date", "systemnotes"), col("name", "systemnotes"), col("newvalue", "systemnotes")]) || [];
       if (res.length < 1000 || some.length < 2) return res;
       const half = some.length >> 1;
       return notes(some.slice(0, half)).concat(notes(some.slice(half)));
@@ -451,5 +500,5 @@
   // "24/12/2026 8:40 AM, First Last", or just "Yes" when only the mark is known.
   const printedText = (p) => (p ? [p.when, p.who].filter(Boolean).join(", ") || "Yes" : "");
 
-  window.nshTicketCode = { printedTickets, printedText, codes, couriers, pickGuess, methodCodes, viaCode, atWarehouse, saysPickup, rightStates, readMemo };
+  window.nshTicketCode = { page, room, printedTickets, printedText, codes, couriers, pickGuess, methodCodes, viaCode, atWarehouse, saysPickup, rightStates, readMemo };
 })();

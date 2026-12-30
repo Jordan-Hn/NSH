@@ -228,6 +228,14 @@ chrome.runtime.onMessage.addListener((msg, sender, reply) => {
   }
 });
 
+// Label code from the Crown Supplier Portal (crown.js, 31/12/2026): straight to the label printer.
+const CROWN_PAGE = /^https:\/\/wms\.crownresorts\.com\.au\/SupplierPortal\/PrintLabels/i;
+chrome.runtime.onMessage.addListener((msg, sender, reply) => {
+  if (!msg || msg.type !== "nsh-print-zpl" || pluginOff || !CROWN_PAGE.test(sender.url || "")) return;
+  askHost({ cmd: "print-zpl", zpl: String(msg.zpl || "") }, 40000).then(reply);
+  return true;
+});
+
 // Make sure the helper is up (starts the connection if needed, else asks it to check).
 function checkHelper() {
   if (!hostPort) return connectHost();
