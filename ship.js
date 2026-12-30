@@ -437,7 +437,8 @@
         isTO,
         delivery,
         cwsLayout,
-        customer: (cells[soAt + (isTO && !cwsLayout ? 2 : 1)] || "").trim(),
+        // A row copied without its WAVE has the store right after the TO (30/12/2026).
+        customer: (cells[soAt + (isTO && !cwsLayout && !STATES.includes(up[soAt + 2]) ? 2 : 1)] || "").trim(),
         state,
         courier: toCour ? courierOfMethod(toCour.method.name) : isTO ? "CHILL" : cour ? courierOfMethod(cour.method.name) : "",
         courierMethods: toCour || (isTO ? null : cour),
@@ -448,6 +449,9 @@
         ctn,
         plt,
         qtyText,
+        // A store order's PLT/CTN cell with just a number in it (30/12/2026): asked about, as it
+        // used to count as no packages.
+        loneCount: isTO && !ctn && !plt && connoteAt >= 0 && /^[1-9]\d*$/.test(up[connoteAt + 1] || "") ? up[connoteAt + 1] : "",
         dupe: !!seen[so],
       };
       // Carton rules can pick another courier's method; the order follows that one (1/12/2026).
@@ -741,6 +745,9 @@
         p.noPkgs = p.custom = true;
         p.method = METHOD.CUSTOM;
         p.code = "";
+      } else if (row.loneCount && !rec.ifs.some((f) => f.statusRef === "shipped")) {
+        p.askUnit = true;
+        return out("flag", "PLT/CTN is just " + row.loneCount + ": pick CTN or PLT");
       } else if (!row.ctn && !row.plt && row.isTO) {
         p.push = true;
         p.method = METHOD.CUSTOM;
@@ -796,7 +803,7 @@
       if (!ifs.length && rec.wave) {
         if (!row.isTO) return out("flag", "Wave " + rec.wave + " but no item fulfilment, check it");
         p.finishWave = true;
-        p.warn.push("Wave " + rec.wave + " has no item fulfilment yet: its Ready pick tasks get marked Done first");
+        p.warn.push("Wave " + rec.wave + " has no item fulfilment yet: its Ready and Picked pick tasks get marked Done first");
       }
       if (!ifs.length && !rec.wave) return out("skip", "No wave or item fulfilment (not picked yet)");
       if (ifs.length && !open.length) {
@@ -831,7 +838,7 @@
       if (leftoverWave && !row.isTO) p.warn.push("Wave " + rec.wave + " was never picked (still Released); shipping item fulfilment " + ifs[0].tranid + ", which was made outside the wave");
       if (rec.wave && !/complete/i.test(rec.waveStatus) && !(leftoverWave && !row.isTO)) {
         if (!row.isTO) return out("flag", "Wave " + rec.wave + " is " + (rec.waveStatus || "not complete") + ", not Complete");
-        if (!p.finishWave) p.warn.push("Wave " + rec.wave + " is " + (rec.waveStatus || "not complete") + ": its Ready pick tasks get marked Done first");
+        if (!p.finishWave) p.warn.push("Wave " + rec.wave + " is " + (rec.waveStatus || "not complete") + ": its Ready and Picked pick tasks get marked Done first");
         p.finishWave = true;
       }
       // Items left off a done wave are ignored (23/11/2026): the pick tasks are Done, so it ships.
@@ -1962,7 +1969,7 @@
     if (p.finishWave && !d.waveDone) {
       const goOn = await finishWave(p, dry, say, slot);
       if (!goOn) {
-        p.dryResult = { status: "Wave " + p.rec.wave + ": would mark " + p.pickDone + " Ready pick task(s) Done", method: "then ship its item fulfilment (it doesn't exist until then, so the rest can't be shown in a dry run)", carrier: "", packages: "-", weight: "-" };
+        p.dryResult = { status: "Wave " + p.rec.wave + ": would mark " + p.pickDone + " Ready or Picked pick task(s) Done", method: "then ship its item fulfilment (it doesn't exist until then, so the rest can't be shown in a dry run)", carrier: "", packages: "-", weight: "-" };
         return "dry";
       }
       if (!dry) d.waveDone = true;
@@ -2282,8 +2289,86 @@
     return "done";
   }
 
+  // Was anything picked for this order on the wave? (29/12/2026: a wave nobody had picked got
+  // all its pick tasks marked Done, so it was Complete with no item fulfilment to ship.) Read
+  // from the pick tasks, as the order's own picked quantity stays 0 until there's a fulfilment.
+  // Tasks that aren't Ready go first, and it stops at the first picked line.
+  async function anyPicked(waveId, orderId) {
+    const seen = new Set();
+    const tasks = search("picktask", [["wavename", "anyof", waveId]], [col("status")]).filter((r) => !seen.has(r.getId()) && seen.add(r.getId()));
+    const ready = (r) => (/^ready$/i.test(r.getValue("status") || "") ? 1 : 0);
+    tasks.sort((a, b) => ready(a) - ready(b));
+    for (const t of tasks) {
+      await freshLookups(300);
+      const r = ns().nlapiLoadRecord("picktask", t.getId());
+      const n = r.getLineItemCount("pickactions");
+      for (let i = 1; i <= n; i++) {
+        if (String(r.getLineItemValue("pickactions", "ordernumber", i)) === String(orderId) && Number(r.getLineItemValue("pickactions", "pickedquantity", i)) > 0) return true;
+      }
+    }
+    return false;
+  }
+  // After its last pick tasks are marked Done, NetSuite keeps updating the item fulfilment for a
+  // bit, and a Save in that time fails with "Record has been changed" (29/12/2026: 5 in one run).
+  // So wait until the wave is Complete and the fulfilment's quantity has stopped moving, at least
+  // 15 s and at most about a minute. If it still changes after that, the retry at the end gets it.
+  async function waitSettled(p, say, pause) {
+    say("Letting NetSuite finish " + p.iff.tranid + "...");
+    let last = null;
+    let same = 0;
+    for (let i = 1; i <= 12; i++) {
+      await sleep(pause || 5000);
+      let now = "";
+      try {
+        const wave = String(lookupField("transaction", p.rec.waveId, "statusref") || "");
+        const qty = search("itemfulfillment", [["internalid", "anyof", p.iff.id], "AND", ["mainline", "is", "F"]], [col("quantity")]).reduce((a, r) => a + Math.abs(Number(r.getValue("quantity")) || 0), 0);
+        if (/complete/i.test(wave) && qty) now = String(qty);
+      } catch (e) {}
+      same = now && now === last ? same + 1 : 0;
+      last = now;
+      if (i >= 3 && same) return true;
+    }
+    return false;
+  }
+
+  // Pick tasks that were collected but never staged: In Progress, with a line for this order at
+  // Picked (29/12/2026). They hold the wave open just like a Ready one. Also gives the staging
+  // bin the order's other lines went to, and how many tasks are stuck on anything else.
+  async function collectedTasks(waveId, orderId) {
+    const out = { ids: [], bins: new Set(), stuck: 0 };
+    const seen = new Set();
+    for (const r of search("picktask", [["wavename", "anyof", waveId], "AND", ["status", "anyof", "INPROGRESS"]], [col("status")])) {
+      const id = r.getId();
+      if (seen.has(id)) continue;
+      seen.add(id);
+      await freshLookups(300);
+      const t = ns().nlapiLoadRecord("picktask", id);
+      let picked = false;
+      let other = false;
+      for (let i = 1; i <= t.getLineItemCount("pickactions"); i++) {
+        const g = (f) => t.getLineItemValue("pickactions", f, i);
+        if (String(g("ordernumber")) !== String(orderId)) continue;
+        if (g("status") === "PICKED" && Number(g("pickedquantity")) > 0) picked = true;
+        else if (g("status") !== "DONE") other = true;
+        else if (g("stagingbin")) out.bins.add(String(g("stagingbin")));
+      }
+      if (picked) out.ids.push(id);
+      else if (other) out.stuck++;
+    }
+    return out;
+  }
+  // The staging bin for collected lines: where the order's other lines went, else the store's own
+  // ("staging HIGHPOINT"), else "staging aCWS". "" = none found.
+  function stagingBin(used, store, location) {
+    if (used.size === 1) return [...used][0];
+    const plain = (x) => String(x || "").split(" : ").pop().replace(/^staging/i, "").replace(/[^a-z0-9]/gi, "").toUpperCase();
+    const bins = search("bin", [["binnumber", "startswith", "staging"], "AND", ["location", "anyof", location]], [col("binnumber")]).map((r) => ({ id: r.getId(), name: plain(r.getValue("binnumber")) }));
+    const hit = bins.find((b) => b.name === plain(store)) || bins.find((b) => b.name === "ACWS");
+    return hit ? hit.id : "";
+  }
+
   // Store orders only (retail SOP 3): the wave's Ready pick tasks (stock that wasn't
-  // picked) are set to Done on each pick task's own page, line by line, then Save. A pick
+  // picked) and collected ones are set to Done on each pick task's own page, line by line, then Save. A pick
   // task that also holds another order is never touched. Then the order's item fulfilment
   // is used (it appears once the wave is finished). Returns false in a dry run when there's
   // no item fulfilment yet (nothing more to show).
@@ -2291,20 +2376,38 @@
     const readyTasks = () => (p.rec.waveId ? search("picktask", [["wavename", "anyof", p.rec.waveId], "AND", ["status", "anyof", "READY"]], [col("status")]) : []);
     const tasks = readyTasks();
     let marked = 0;
-    for (const t of tasks) {
-      say("Wave " + p.rec.wave + ": pick task " + (marked + 1) + " of " + tasks.length + " to Done...");
-      const w = await openPage(window.nlapiResolveURL("RECORD", "picktask", t.getId(), true), "the pick task", slot);
+    // With a fulfilment already there, something was picked.
+    if (!p.iff && p.rec.waveId) {
+      say("Wave " + p.rec.wave + ": checking it was picked...");
+      if (!(await anyPicked(p.rec.waveId, p.rec.id)))
+        throw step("Not picked", tasks.length
+          ? "nothing on wave " + p.rec.wave + " has been picked, so it was left alone. Pick it first, then Retry"
+          : "wave " + p.rec.wave + " was closed with nothing picked. The order needs a new wave");
+    }
+    const got = p.rec.waveId ? await collectedTasks(p.rec.waveId, p.rec.id) : { ids: [], bins: new Set(), stuck: 0 };
+    const ids = got.ids.concat(tasks.map((t) => t.getId()).filter((id) => !got.ids.includes(id)));
+    let bin = null;
+    for (const id of ids) {
+      say("Wave " + p.rec.wave + ": pick task " + (marked + 1) + " of " + ids.length + " to Done...");
+      const w = await openPage(window.nlapiResolveURL("RECORD", "picktask", id, true), "the pick task", slot);
       if (!w.nlapiGetLineItemCount) throw step("Pick tasks", "a pick task on wave " + p.rec.wave + " didn't open in edit mode");
       const n = w.nlapiGetLineItemCount("pickactions");
       for (let i = 1; i <= n; i++) {
         if (String(w.nlapiGetLineItemValue("pickactions", "ordernumber", i)) !== String(p.rec.id)) {
-          throw step("Pick tasks", "a Ready pick task on wave " + p.rec.wave + " also holds another order. Mark it Done by hand, then Retry");
+          throw step("Pick tasks", "a pick task on wave " + p.rec.wave + " also holds another order. Mark it Done by hand, then Retry");
         }
       }
       const said = catchDialogs(w);
       for (let i = 1; i <= n; i++) {
         w.nlapiSelectLineItem("pickactions", i);
         if (w.nlapiGetCurrentLineItemValue("pickactions", "status") === "DONE") continue;
+        // Collected stock needs its staging bin, like the picker's own finish gives it.
+        if (Number(w.nlapiGetCurrentLineItemValue("pickactions", "pickedquantity")) > 0 && !w.nlapiGetCurrentLineItemValue("pickactions", "stagingbin")) {
+          if (bin === null) bin = stagingBin(got.bins, p.rec.customer, w.nlapiGetFieldValue("location"));
+          if (!bin) throw step("Pick tasks", "no staging bin found for the picked stock on wave " + p.rec.wave + ". Mark it Done by hand, then Retry");
+          w.nlapiSetCurrentLineItemValue("pickactions", "stagingbin", bin);
+          await sleep(400);
+        }
         w.nlapiSetCurrentLineItemValue("pickactions", "status", "DONE");
         await sleep(400);
         w.nlapiCommitLineItem("pickactions");
@@ -2334,8 +2437,11 @@
         if (f) p.iff = { id: f.getId(), tranid: f.getValue("tranid") };
         else await sleep(3000);
       }
-      if (!p.iff) throw step("Pick tasks Done", "the Ready pick tasks are Done but no item fulfilment has appeared on wave " + p.rec.wave + " yet. Check it, then Retry");
+      if (!p.iff) throw step("Pick tasks Done", got.stuck
+        ? got.stuck + " pick task" + (got.stuck > 1 ? "s" : "") + " on wave " + p.rec.wave + " can't be finished from here (not Ready, Picked or Done). Check " + (got.stuck > 1 ? "them" : "it") + ", then Retry"
+        : "the pick tasks are Done but no item fulfilment has appeared on wave " + p.rec.wave + " yet. Check it, then Retry");
     }
+    if (!dry && marked) await waitSettled(p, say);
     return true;
   }
 
@@ -2917,6 +3023,7 @@
   // page form, Enter in a text box would submit the search (and freeze the tab).
   let fillEnter = null;
   let pkgEnter = null;
+  let pushEnter = null;
   // Packages can be changed on a ready order after Check List (12/12/2026). Not on rows with no
   // packages (store pushes, the bottom of a joined pair) or rows copied from a two-line cell.
   const canEditPkgs = (p) => p.action === "ship" && !p.push && !p.custom && !p.row.joinedTo && !!p.row.qtyText && !(p.row.ctn && p.row.plt) && p.row.raw.indexOf("\u0001") < 0;
@@ -2925,6 +3032,21 @@
   const pkgParts = (text) => {
     const m = String(text || "").replace(/\s+/g, "").toUpperCase().match(/^(\d+)(C|P)/);
     return m ? { n: m[1], unit: m[2] === "P" ? "PLT" : "CTN" } : { n: "", unit: "CTN" };
+  };
+  // Packages for a store order that has none, or just a number (30/12/2026): they go in its
+  // PLT/CTN cell (added on the end when the row has no such cell). "" empties the cell.
+  const canAddPkgs = (p) => !!(p.askUnit || (p.push && p.action === "ship")) && p.row.raw.indexOf("\u0001") < 0;
+  const addPkgs = (row, pkgs) => {
+    const cells = row.raw.split("\t");
+    const at = row.connoteAt >= 0 ? row.connoteAt + 1 : cells.length;
+    while (cells.length <= at) cells.push("");
+    cells[at] = pkgs;
+    return cells.join("\t");
+  };
+  const pushPicker = (p, i) => {
+    const html = pkgPicker("nsh-ship-push-pkg", i, "", p.row.so);
+    if (!p.askUnit) return html;
+    return html.replace('value=""', 'value="' + esc(p.row.loneCount) + '"').replace("<option selected>CTN", '<option value="" selected>Pick...</option><option>CTN');
   };
   const pkgWrite = (n, unit) => n + unit + (Number(n) > 1 ? "S" : "");
   const pkgPicker = (cls, i, text, so) => {
@@ -2946,10 +3068,12 @@
     window.addEventListener(type, (e) => {
       const t = e.target;
       const edit = t && t.classList && t.classList.contains("nsh-ship-pkg-edit");
-      if (!t || !t.classList || (!edit && !t.classList.contains("nsh-ship-fill-pkg")) || e.key !== "Enter") return;
+      const push = t && t.classList && t.classList.contains("nsh-ship-push-pkg");
+      if (!t || !t.classList || (!edit && !push && !t.classList.contains("nsh-ship-fill-pkg")) || e.key !== "Enter") return;
       e.stopImmediatePropagation();
       e.preventDefault();
-      if (type === "keydown" && (edit ? pkgEnter : fillEnter)) (edit ? pkgEnter : fillEnter)(+t.dataset.i);
+      const run = edit ? pkgEnter : push ? pushEnter : fillEnter;
+      if (type === "keydown" && run) run(+t.dataset.i);
     }, true));
 
   // kept = what was already changed on the list (checking a filled-in row again): the boxes filled in,
@@ -2980,7 +3104,7 @@
     });
     const picked = plans.filter((p) => p.picked && p.action === "ship");
     const toShip = plans.filter((p) => p.action === "ship");
-    const flagged = plans.filter((p) => p.action === "flag" && !canFill(p));
+    const flagged = plans.filter((p) => p.action === "flag" && !canFill(p) && !p.askUnit);
     // Checking again after a change only pops up warnings that weren't shown yet (12/12/2026).
     const seenWarn = kept.applied && kept.seenWarn ? kept.seenWarn : new Set();
     const warned = toShip.filter((p) => p.warn.length && !seenWarn.has(p.row.so + "|" + p.warn.join("; ")));
@@ -3006,15 +3130,15 @@
             '<tr data-i="' + i + '" data-so="' + esc(p.row.so) + '" class="' + (p.action === "flag" ? "nsh-wave-bad" : p.action === "skip" ? "nsh-wave-wait" : "") + (shaded(p) ? " nsh-ship-mixed" : "") + '"><td>' +
             (p.action === "ship" ? '<input type="checkbox" class="nsh-ship-pick" checked aria-label="Ship ' + esc(p.row.so) + '">' : "") +
             "</td><td>" + orderLink(p) + (p.done && p.done.iff ? ' <a href="/app/accounting/transactions/itemship.nl?id=' + esc(p.done.iff.id) + '" target="_blank">' + esc(p.done.iff.tranid) + "</a>" : "") + "</td><td>" + esc(p.nsCustomer || p.row.customer) +
-            "</td><td>" + (fills[i] ? fills[i].courier : p.noPkgs && !p.done ? noPkgSelect(p, i, NO_PKGS) + (p.action === "ship" ? "<br>No packages: marked Shipped and billed" : "") : p.done ? esc(p.done.method) : methodCell(p, i)) + (fills[i] ? "" : p.push ? "<br>Store order, no packages: marked Shipped only" : p.done ? "" : p.row.isTO ? "<br>Store order: packing slip, not billed" : p.interflora ? (p.paper === "both" ? "<br>Packing slip and invoice" : "<br>Packing slip, not invoice") : "") +
-            "</td><td>" + (fills[i] ? fills[i].pkgs : canEditPkgs(p) && text.indexOf(p.row.raw) >= 0 ? pkgPicker("nsh-ship-pkg-edit", i, p.row.qtyText, p.row.so) : esc(pkgText(p.row))) + '</td><td class="nsh-ship-sleeve">' + esc(p.action === "ship" || p.done ? p.code : "") + "</td>" + doneCells(p) + '<td><span class="nsh-ship-status">' +
+            "</td><td>" + (fills[i] ? fills[i].courier : p.noPkgs && !p.done ? noPkgSelect(p, i, NO_PKGS) + (p.action === "ship" ? "<br>No packages: marked Shipped and billed" : "") : p.done ? esc(p.done.method) : methodCell(p, i)) + (fills[i] ? "" : p.push ? "<br>Store order, no packages: marked Shipped only. Add packages to send it on a courier" : p.done ? "" : p.row.isTO ? "<br>Store order: packing slip, not billed" : p.interflora ? (p.paper === "both" ? "<br>Packing slip and invoice" : "<br>Packing slip, not invoice") : "") +
+            "</td><td>" + (fills[i] ? fills[i].pkgs : canEditPkgs(p) && text.indexOf(p.row.raw) >= 0 ? pkgPicker("nsh-ship-pkg-edit", i, p.row.qtyText, p.row.so) : canAddPkgs(p) && text.indexOf(p.row.raw) >= 0 ? pushPicker(p, i) : esc(pkgText(p.row))) + '</td><td class="nsh-ship-sleeve">' + esc(p.action === "ship" || p.done ? p.code : "") + "</td>" + doneCells(p) + '<td><span class="nsh-ship-status">' +
             (fills[i]
               ? esc(p.why === "Courier not recognised" ? "Pick the courier" : "No PLT/CTN: type how many and pick CTN or PLT, or set Method to Custom") + (p.pick && courierSays[p.row.so] ? '<span class="nsh-ship-loud">' + esc(courierSays[p.row.so]) + "</span>" : "") + "</span><span>"
               : p.done
               ? "Already done"
               : p.action === "ship"
               ? notesHtml(p)
-              : esc((p.action === "flag" ? "Not shipped: " : "Skipped: ") + p.why)) + "</span>" +
+              : esc((p.askUnit ? "" : p.action === "flag" ? "Not shipped: " : "Skipped: ") + p.why)) + "</span>" +
             // Unjoin, in case orders were joined by mistake; Join again puts them back. On the top
             // order it's for all of them, on the others just that one.
             (p.row.joinedWith || p.row.joinedTo
@@ -3136,6 +3260,26 @@
       ta.value = ta.value.slice(0, at) + line + ta.value.slice(at + p.row.raw.length);
       recheck(p, tr);
     };
+    // Packages added to a store order that had none: then it's a normal store shipment.
+    const addToPush = (i) => {
+      if (used.has(i)) return;
+      const p = plans[i];
+      const tr = box.querySelector('tr[data-i="' + i + '"]');
+      const n = tr.querySelector(".nsh-ship-push-pkg").value.trim();
+      const pkgs = n ? pkgValue(tr, "nsh-ship-push-pkg") : "";
+      if (!n && !p.askUnit) return;
+      if (n && !PKG_RE.test(pkgs)) {
+        const unit = tr.querySelector(".nsh-ship-pkg-unit").value;
+        return (tr.querySelector(".nsh-ship-status").textContent = /^\d+$/.test(n) && Number(n) && !unit ? "Pick CTN or PLT" : "Type a number, e.g. 3");
+      }
+      const at = ta.value.indexOf(p.row.raw);
+      if (at < 0) return alert("Ship orders: couldn't find " + p.row.so + " in the box. Add the packages to its row and click Check List.");
+      used.add(i);
+      ta.value = ta.value.slice(0, at) + addPkgs(p.row, pkgs) + ta.value.slice(at + p.row.raw.length);
+      recheck(p, tr);
+    };
+    pushEnter = addToPush;
+    box.querySelectorAll(".nsh-ship-push-pkg").forEach((el) => el.addEventListener("change", () => addToPush(+el.dataset.i)));
     fillEnter = useFill;
     pkgEnter = editPkgs;
     box.querySelectorAll(".nsh-ship-unjoin").forEach((a) => (a.onclick = (e) => {
@@ -3156,6 +3300,7 @@
       const i = +sel.dataset.i;
       const tr = sel.closest("tr");
       if (tr.querySelector(".nsh-ship-pkg-edit")) return editPkgs(i);
+      if (tr.querySelector(".nsh-ship-push-pkg")) return addToPush(i);
       const pk = tr.querySelector(".nsh-ship-fill-pkg");
       if (!pk || !pk.value.trim()) return;
       if (!courierOnly(plans[i])) return useFill(i, true);
@@ -3653,7 +3798,7 @@
   // ---------- start ----------
 
   if (window.__nshShipTest) {
-    Object.assign(window.__nshShipTest, { customOnly, noPkgSelect, joinPairs, pkgParts, pkgWrite, pkgPicker, pkgValue, unjoined, mergedPairs, mergedFromHtml, useMergeInfo, unquoteCells, pairJoined, notesHtml, shaded, rememberPairs, billAndPrint, changedWords, noteHtml, shortName, fitPhone, fitLines, fitToCourier, limitsOf, courierOfMethod, parseRows, methodFor, sleeveCode, pkgFor, sameCustomer, plan, pasteBack, family, stateFromPostcode, badState, stateCodeOf, fixState, openPage, nextLoad, formReady, readFulfilment, saveFulfilment, waitConnote, runOrder, shipAsCustom, billInBackgroundTab, canFill, filledLine, planList, rightState, followState, courierBlank, useMethod, queuePrint, flushPrints, mergeForManual, restoreJob, leftToDo, chillCheck, suburbKey });
+    Object.assign(window.__nshShipTest, { customOnly, noPkgSelect, joinPairs, pkgParts, pkgWrite, addPkgs, pushPicker, canAddPkgs, pkgPicker, pkgValue, unjoined, mergedPairs, mergedFromHtml, useMergeInfo, unquoteCells, pairJoined, notesHtml, shaded, rememberPairs, billAndPrint, changedWords, noteHtml, shortName, fitPhone, fitLines, fitToCourier, limitsOf, courierOfMethod, parseRows, methodFor, sleeveCode, pkgFor, sameCustomer, plan, pasteBack, family, stateFromPostcode, badState, stateCodeOf, fixState, openPage, nextLoad, formReady, readFulfilment, saveFulfilment, waitConnote, runOrder, shipAsCustom, billInBackgroundTab, canFill, filledLine, planList, rightState, followState, courierBlank, useMethod, queuePrint, flushPrints, mergeForManual, restoreJob, leftToDo, chillCheck, suburbKey, anyPicked, collectedTasks, stagingBin, waitSettled, finishWave });
     return;
   }
   // For checking the suburb/postcode rules against the live Chill list (read-only).

@@ -179,7 +179,7 @@
     for (let i = 0; i < orders.length; i += 40) {
       const chunk = orders.slice(i, i + 40);
       search("transaction", [anyOf(chunk), "AND", ["mainline", "is", "T"], "AND", ["type", "anyof", ["SalesOrd", "TrnfrOrd"]]], [
-        col("tranid"), col("type"), col("entity"), col("shipdate"), col("shipstate"), col("memo"), col("transferlocation"), col("statusref"), col("shipmethod"), col("shipcity"), col("shipzip"), col("shipaddress"),
+        col("tranid"), col("type"), col("entity"), col("shipdate"), col("shipstate"), col("memo"), col("transferlocation"), col("statusref"), col("shipmethod"), col("shipcity"), col("shipzip"), col("shipaddress"), col("otherrefnum"),
       ]).forEach((r) => {
         const o = String(r.getValue("tranid")).toUpperCase();
         if (!chunk.includes(o)) return;
@@ -194,7 +194,7 @@
           order: o, id: r.getId(), isTO, toStore,
           customer: isTO && !toStore ? dest : r.getText("entity") || "", customerId: r.getValue("entity") || "", store: String(r.getText("transferlocation") || "").replace(/^Stores\s*:\s*/i, ""),
           shipDate: r.getValue("shipdate") || "", state: stateCode(r.getValue("shipstate")), po, memo: r.getValue("memo") || "",
-          via: r.getValue("shipmethod") || "", viaName: r.getText("shipmethod") || "", city: r.getValue("shipcity") || "", zip: r.getValue("shipzip") || "", address: r.getValue("shipaddress") || "", status: r.getText("statusref") || "", ifs: [], wave: "", invoices: [], pickQty: 0,
+          via: r.getValue("shipmethod") || "", viaName: r.getText("shipmethod") || "", city: r.getValue("shipcity") || "", zip: r.getValue("shipzip") || "", address: r.getValue("shipaddress") || "", status: r.getText("statusref") || "", ref: r.getValue("otherrefnum") || "", ifs: [], wave: "", waveStatus: "", invoices: [], pickQty: 0,
         };
       });
     }
@@ -216,7 +216,7 @@
         const o = byId[r.getValue("createdfrom")];
         if (!o) return;
         info[o].ifs.push({
-          tranid: r.getValue("tranid"), date: r.getValue("trandate"), shipped: r.getValue("statusref") === "shipped", status: r.getText("statusref"),
+          id: r.getId(), tranid: r.getValue("tranid"), date: r.getValue("trandate"), shipped: r.getValue("statusref") === "shipped", status: r.getText("statusref"),
           method: r.getText("shipmethod"), carrier: r.getText("custbodyrsc_freight_carrier"), connote: r.getValue("custbodyrsc_freight_carrier_consid") || "",
           packages: pltCtn(r.getValue("custbodyrsc_freight_packages_data")), delivery: r.getValue("custbodyrsc_freight_req_del_date") || "",
           collection: r.getValue("custbodyrsc_freight_pickup_date") || "", state: stateCode(r.getValue("shipstate")),
@@ -224,10 +224,13 @@
           shippedOn: (String(r.getValue("custbodyrsc_freight_shipment_created") || "").match(/^\d{1,2}\/\d{1,2}\/\d{4}/) || [""])[0],
         });
       });
-      searchAll(chunk, (some) => search("transaction", [["type", "anyof", "Wave"], "AND", ["appliedtotransaction", "anyof", some]], [col("tranid"), col("appliedtotransaction")])).forEach((r) => {
+      searchAll(chunk, (some) => search("transaction", [["type", "anyof", "Wave"], "AND", ["appliedtotransaction", "anyof", some]], [col("tranid"), col("appliedtotransaction"), col("statusref")])).forEach((r) => {
         const o = byId[r.getValue("appliedtotransaction")];
         const w = r.getValue("tranid");
-        if (o && /^\d+$/.test(w) && Number(w) > Number(info[o].wave || 0)) info[o].wave = w;
+        if (o && /^\d+$/.test(w) && Number(w) > Number(info[o].wave || 0)) {
+          info[o].wave = w;
+          info[o].waveStatus = r.getValue("statusref") || "";
+        }
       });
       search("invoice", [["createdfrom", "anyof", chunk], "AND", ["mainline", "is", "T"]], [col("tranid"), col("createdfrom")]).forEach((r) => {
         const o = byId[r.getValue("createdfrom")];
@@ -931,7 +934,47 @@
       },
     };
   }
-  window.__nshOrderExport = { trackerExport, pageWorkbook, room };
+  // Where an order is up to, in plain words (30/12/2026, Quick Open's Show Details).
+  function stageOf(d) {
+    const own = String(d.status || "").split(" : ").pop();
+    const done = d.ifs.filter((f) => f.shipped).length;
+    if (done && done < d.ifs.length) return "Part shipped";
+    if (done) return d.isTO ? (/^received$/i.test(own) ? "Shipped, received" : "Shipped") : d.invoices.length ? "Shipped and billed" : "Shipped, not billed";
+    if (/closed|cancel|reject/i.test(own)) return own;
+    if (d.ifs.length) return "Picked, not shipped";
+    if (d.wave) return /complete/i.test(d.waveStatus) ? "Wave done, no fulfilment" : /progress/i.test(d.waveStatus) ? "Being picked" : "Has a wave, not picked";
+    if (/approval/i.test(own)) return own;
+    return d.printed ? "Ticket printed, no wave" : "No wave yet";
+  }
+  // Everything known about each order, by order number: details() plus its stage, NetSuite's own
+  // status, and the courier the other tools would pick when it hasn't shipped (courierLikely).
+  function orderDetails(orders) {
+    nw = bestPage();
+    const info = details(orders);
+    const all = Object.keys(info);
+    const bare = all.filter((o) => !info[o].wave && !info[o].ifs.length);
+    for (let i = 0; i < bare.length; i += 200) {
+      const some = bare.slice(i, i + 200);
+      const has = new Set(search("transaction", [["internalid", "anyof", some.map((o) => info[o].id)], "AND", ["mainline", "is", "T"], "AND", ["printedpickingticket", "is", "T"]], [col("tranid")]).map((r) => String(r.getId())));
+      some.forEach((o) => (info[o].printed = has.has(String(info[o].id))));
+    }
+    const ask = all.filter((o) => !info[o].isTO && !info[o].courier);
+    let picked = {};
+    try {
+      if (ask.length && window.nshTicketCode) picked = window.nshTicketCode.couriers(ask.map((o) => ({ order: o, entity: info[o].customerId, state: info[o].state, city: info[o].city, zip: info[o].zip, address: info[o].address, via: info[o].via, viaName: info[o].viaName })), nw);
+    } catch (e) {
+      console.warn("[NetSuite Helper] couriers not picked", e);
+    }
+    all.forEach((o) => {
+      const d = info[o];
+      d.courierLikely = picked[o] || "";
+      d.connotes = [...new Set(d.ifs.map((f) => f.connote).filter(Boolean))];
+      d.stage = stageOf(d);
+      d.own = String(d.status || "").split(" : ").pop();
+    });
+    return info;
+  }
+  window.__nshOrderExport = { trackerExport, orderDetails, stageOf, pageWorkbook, room };
 
   // "Copy Tracker Row" on the order's own page, always the last button: the order as one tracker
   // row (CWS columns for an SO, Retail columns for a TO), starting at the order number, whatever

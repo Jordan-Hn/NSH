@@ -110,8 +110,10 @@
       })
     );
     inChunks(of("connote"), (chunk) =>
-      (window.nlapiSearchRecord("itemfulfillment", null, [anyOf("custbodyrsc_freight_carrier_consid", chunk), "AND", ["mainline", "is", "T"]], [col("tranid"), col("custbodyrsc_freight_carrier_consid")]) || []).forEach((r) => {
-        const n = String(r.getValue("custbodyrsc_freight_carrier_consid")).toUpperCase();
+      (window.nlapiSearchRecord("itemfulfillment", null, [anyOf("custbodyrsc_freight_carrier_consid", chunk.concat(chunk.filter((n) => /^KKB\d{6}$/.test(n)).map((n) => "RETAIL_" + n))), "AND", ["mainline", "is", "T"]], [col("tranid"), col("custbodyrsc_freight_carrier_consid")]) || []).forEach((r) => {
+        // Store connotes are RETAIL_KKB123456 in NetSuite, but often written without the RETAIL_ (30/12/2026).
+        const full = String(r.getValue("custbodyrsc_freight_carrier_consid")).toUpperCase();
+        const n = chunk.includes(full) ? full : full.replace(/^RETAIL_/, "");
         if (chunk.includes(n) && !ids[n]) ids[n] = { id: r.getId(), as: r.getValue("tranid") };
       })
     );
@@ -204,6 +206,7 @@
       '<label class="nsh-label" for="nsh-open-input">Any numbers, codes or names</label>' +
       '<textarea id="nsh-open-input" rows="4" placeholder="TO12345&#10;SO123456"></textarea>' +
       '<div class="nsh-wave-actions"><button type="button" class="nsh-primary" id="nsh-open-go">Open in Tabs</button>' +
+      '<button type="button" id="nsh-open-details">Show Details</button>' +
       '<button type="button" id="nsh-open-rows">Copy Tracker Rows</button></div>' +
       '<div id="nsh-open-result"></div>' + lastOffer() + '</div>';
     p.querySelector(".nsh-fg-title").onclick = () => p.classList.toggle("nsh-collapsed");
@@ -220,6 +223,8 @@
       openAll(p);
     };
     wireRestore(p);
+    const detBtn = p.querySelector("#nsh-open-details");
+    detBtn.onclick = () => showDetails(p, detBtn);
     const rowsBtn = p.querySelector("#nsh-open-rows");
     rowsBtn.onclick = () => copyRows(p, rowsBtn);
     return p;
@@ -276,19 +281,113 @@
     };
   }
 
-  // The SOs and TOs in the box, in pasted order, each once. Store POs become their TO.
-  function ordersIn(text) {
+  const IS_ORDER = /^(SO|TO)\d+$/;
+  const orderIn = (text) => (String(text || "").toUpperCase().match(/\b(?:SO|TO)\d+\b/) || [""])[0];
+  const inFields = (field, values, op) => values.reduce((any, v, i) => any.concat(i ? ["OR"] : [], [[field, op || "is", v]]), []);
+  const find = (type, filters, cols) => window.nlapiSearchRecord(type, null, filters, cols) || [];
+  // Every order on each wave, and every TO of each store PO (a PO can have two): number -> [orders].
+  function ordersOf(list) {
+    const out = {};
+    const add = (n, o) => o && (out[n] = out[n] || []).indexOf(o) < 0 && out[n].push(o);
+    const col = (n, s) => new window.nlobjSearchColumn(n, null, s || null);
+    const chunks = (kind, fn) => {
+      const all = list.filter((n) => kindOf(n) === kind);
+      for (let i = 0; i < all.length; i += 40) fn(all.slice(i, i + 40));
+    };
+    // Grouped: a wave gives one row per order line otherwise, and searches stop at 1000 rows.
+    chunks("wave", (chunk) =>
+      find("transaction", [["type", "anyof", "Wave"], "AND", inFields("tranid", chunk), "AND", ["appliedtotransaction", "noneof", "@NONE@"]], [col("tranid", "group"), col("appliedtotransaction", "group")]).forEach((r) =>
+        add(String(r.getValue("tranid", null, "group")), orderIn(r.getText("appliedtotransaction", null, "group"))))
+    );
+    chunks("givex", (chunk) =>
+      find("transferorder", [inFields("memo", chunk.map((n) => "Givex Purchase Order " + n), "startswith"), "AND", ["mainline", "is", "T"], "AND", ["trandate", "onorafter", "daysago730"]], [col("tranid"), col("memo")]).forEach((r) => {
+        const n = (String(r.getValue("memo")).match(/Givex Purchase Order\s+(\d{9})\b/i) || [])[1];
+        if (chunk.includes(n)) add(n, orderIn(r.getValue("tranid"))); // skips "Memorized" ones
+      })
+    );
+    return out;
+  }
+  // The SOs and TOs in the box, in pasted order, each once. Store POs become their TO, waves the
+  // orders on them, and connotes, fulfilments, invoices, customer POs and numbers without their
+  // letters the order they're for (30/12/2026). other = found, but not for an order.
+  function ordersFor(text) {
     const { list } = parseNumbers(text);
-    const givex = list.filter((n) => kindOf(n) === "givex");
-    const ids = givex.length ? lookup(givex) : {};
-    const out = [];
+    const nums = list.filter((n) => kindOf(n) !== "name");
+    const has = ordersOf(nums);
+    const rest = nums.filter((n) => !IS_ORDER.test(n) && !has[n]);
+    const ids = rest.length ? lookup(rest) : {};
+    const from = {};
+    const ask = rest.filter((n) => ids[n] && !ids[n].url && !IS_ORDER.test(String(ids[n].as || "")));
+    for (let i = 0; i < ask.length; i += 200)
+      find("transaction", [["internalid", "anyof", ask.slice(i, i + 200).map((n) => ids[n].id)], "AND", ["mainline", "is", "T"]], [new window.nlobjSearchColumn("createdfrom")]).forEach((r) => (from[r.getId()] = orderIn(r.getText("createdfrom"))));
+    const orders = [];
     const missing = [];
-    list.forEach((n) => {
-      const o = /^(SO|TO)\d+$/.test(n) ? n : kindOf(n) === "givex" ? ids[n] && String(ids[n].as || "").toUpperCase() : "";
-      if (kindOf(n) === "givex" && !o) missing.push(n);
-      if (o && !out.includes(o)) out.push(o);
+    const other = [];
+    nums.forEach((n) => {
+      const hit = ids[n];
+      const as = hit && String(hit.as || "").toUpperCase();
+      const got = IS_ORDER.test(n) ? [n] : has[n] || (hit ? [IS_ORDER.test(as) ? as : from[hit.id]].filter(Boolean) : []);
+      if (!got.length) (hit ? other : missing).push(n);
+      got.forEach((o) => orders.includes(o) || orders.push(o));
     });
-    return { orders: out, missing };
+    return { orders, missing, other };
+  }
+
+  const notOrders = (found) => (found.other.length ? '<p class="nsh-wave-hint">Not for an SO or TO: ' + found.other.map(esc).join(", ") + "</p>" : "");
+  // Show Details (30/12/2026): where each order is up to, with what the trackers need.
+  const DONE = /^Shipped/;
+  function detailsHtml(found, info) {
+    const link = (page, id, text) => '<a href="/app/accounting/transactions/' + page + ".nl?id=" + esc(id) + '" target="_blank" class="dottedlink">' + esc(text) + "</a>";
+    const rows = found.orders.filter((o) => info[o]);
+    const missing = found.missing.concat(found.orders.filter((o) => !info[o]));
+    const count = {};
+    rows.forEach((o) => (count[info[o].stage] = (count[info[o].stage] || 0) + 1));
+    const cell = (v) => "<td>" + v + "</td>";
+    return (
+      (rows.length
+        ? "<p>" + rows.length + " order" + (rows.length === 1 ? "" : "s") + ": " + Object.keys(count).sort((a, b) => count[b] - count[a]).map((k) => count[k] + " " + esc(k.charAt(0).toLowerCase() + k.slice(1))).join(" | ") + "</p>" +
+          '<div class="nsh-open-scroll"><table class="nsh-wave-table"><tr>' + ["Order", "Status", "Customer", "State", "PO", "Wave", "Courier", "Connote", "PLT/CTN", "Ship date", "Fulfilment", "Invoice"].map((h) => "<th>" + h + "</th>").join("") + "</tr>" +
+          rows.map((o) => {
+            const d = info[o];
+            const on = d.ifs.map((f) => (f.shipped ? f.shippedOn : "")).filter(Boolean).pop();
+            return "<tr>" +
+              cell(link(d.isTO ? "trnfrord" : "salesord", d.id, o)) +
+              cell('<span class="' + (DONE.test(d.stage) ? "nsh-open-done" : "nsh-open-todo") + '">' + esc(d.stage) + "</span>" + (on ? " " + esc(on) : "") + (d.own && d.own.toLowerCase() !== d.stage.toLowerCase() ? '<br><span class="nsh-wave-hint">' + esc(d.own) + "</span>" : "")) +
+              cell(esc(d.toStore ? d.store : d.customer)) + cell(esc(d.state)) + cell(esc(d.po || d.ref)) + cell(esc(d.wave)) +
+              cell(d.courier ? esc(d.courier === "FW" ? "FREEWAY" : d.courier) : d.courierLikely ? '<span class="nsh-wave-hint" title="Not shipped yet: the courier the other tools would pick">' + esc(d.courierLikely === "FW" ? "FREEWAY" : d.courierLikely) + " (likely)</span>" : "") +
+              cell(d.connotes.map(esc).join("<br>")) + cell(esc(d.packages)) + cell(esc(d.shipDate)) +
+              cell(d.ifs.map((f) => link("itemship", f.id, f.tranid) + (d.ifs.length > 1 ? " " + esc(f.shipped ? "Shipped" : f.status) : "")).join("<br>")) +
+              cell(d.invoices.map(esc).join("<br>")) + "</tr>";
+          }).join("") + "</table></div>"
+        : "") +
+      (missing.length ? '<p class="nsh-wave-warn">Not found in NetSuite: ' + missing.map(esc).join(", ") + "</p>" : "") +
+      notOrders(found)
+    );
+  }
+  async function showDetails(p, btn) {
+    const box = p.querySelector("#nsh-open-result");
+    const ex = window.__nshOrderExport;
+    if (!ex || !ex.orderDetails) return alert("Show details: not ready yet. Refresh the page and try again.");
+    const offer = p.querySelector(".nsh-open-last");
+    if (offer) offer.remove();
+    btn.disabled = true;
+    box.innerHTML = "<p>Looking them up...</p>";
+    await new Promise((r) => setTimeout(r, 30)); // lets that show first
+    try {
+      const found = ordersFor(p.querySelector("#nsh-open-input").value);
+      if (!found.orders.length && !found.missing.length && !found.other.length) {
+        box.innerHTML = '<p class="nsh-wave-warn">No order, PO or wave numbers found in the box.</p>';
+        return;
+      }
+      if (found.orders.length) await ex.room(found.orders.length * 2);
+      box.innerHTML = detailsHtml(found, found.orders.length ? ex.orderDetails(found.orders) : {});
+    } catch (err) {
+      console.warn("[NetSuite Helper] details", err);
+      box.innerHTML = "";
+      alert("Show details: couldn't look the orders up in NetSuite. Refresh the page and try again.");
+    } finally {
+      btn.disabled = false;
+    }
   }
 
   // Copy Tracker Rows (2/12/2026): the same row as the order page's Copy Tracker Row button,
@@ -309,9 +408,9 @@
     let found;
     let rows;
     try {
-      found = ordersIn(p.querySelector("#nsh-open-input").value);
-      if (!found.orders.length && !found.missing.length) {
-        box.innerHTML = '<p class="nsh-wave-warn">No SO or TO numbers found in the box.</p>';
+      found = ordersFor(p.querySelector("#nsh-open-input").value);
+      if (!found.orders.length && !found.missing.length && !found.other.length) {
+        box.innerHTML = '<p class="nsh-wave-warn">No SO, TO, store PO or wave numbers found in the box.</p>';
         return;
       }
       if (found.orders.length) await ex.room(found.orders.length);
@@ -322,7 +421,7 @@
     const missing = found.missing.concat(rows ? rows.missing : []);
     box.innerHTML =
       (rows && rows.count ? "<p>" + rows.count + " row" + (rows.count === 1 ? "" : "s") + " ready.</p>" : "") +
-      (missing.length ? '<p class="nsh-wave-warn">Not found in NetSuite: ' + missing.map(esc).join(", ") + "</p>" : "");
+      (missing.length ? '<p class="nsh-wave-warn">Not found in NetSuite: ' + missing.map(esc).join(", ") + "</p>" : "") + notOrders(found);
     if (!rows || !rows.count) return;
     // Browsers only allow copying shortly after a click: after a long lookup the plugin copies
     // them, and if it can't, one more click is needed.
@@ -414,7 +513,7 @@
   }
 
   if (window.__nshOpenTest) {
-    Object.assign(window.__nshOpenTest, { parseNumbers, kindOf, lookup, ordersIn });
+    Object.assign(window.__nshOpenTest, { parseNumbers, kindOf, lookup, ordersFor, detailsHtml });
     return;
   }
   // Wait a moment so the Ship Orders panel is placed first.

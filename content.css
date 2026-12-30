@@ -533,6 +533,13 @@ select.nsh-ship-method:focus { outline: 2px solid #607799; outline-offset: 1px; 
 .nsh-wave-panel textarea#nsh-ship-input,
 .nsh-wave-panel textarea#nsh-print-input,
 .nsh-wave-panel textarea#nsh-wave-input { width: 760px; max-width: calc(100% - 8px); min-height: 150px; white-space: pre; overflow-wrap: normal; overflow-x: auto; }
+/* Quick Open, Show Details (30/12/2026). */
+#nsh-open-panel .nsh-fg-body { max-width: none; }
+.nsh-open-scroll { overflow-x: auto; }
+.nsh-open-scroll .nsh-wave-table td:nth-child(2) { min-width: 130px; }
+.nsh-open-scroll .nsh-wave-table td:nth-child(3) { min-width: 150px; }
+.nsh-open-done { color: #2e7d32; font-weight: 600; }
+.nsh-open-todo { color: #b45309; font-weight: 600; }
 .nsh-wave-panel textarea#nsh-open-input { width: 420px; max-width: calc(100% - 8px); }
 /* Ship Orders progress table: packages under the order number (26/11/2026) */
 .nsh-ship-pkgs { color: #666; font-size: 11px; white-space: nowrap; }
