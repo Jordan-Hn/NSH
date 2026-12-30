@@ -1656,6 +1656,8 @@
         let found = null;
         let already = null;
         let needs = {};
+        let printed = {}; // order -> { when, who }, its picking ticket was printed before (30/12/2026)
+        let printedOk = true;
         try {
           found = lookupOrders(parsed.good);
           if (found) {
@@ -1675,6 +1677,11 @@
         } catch (err) {
           needs = {};
         }
+        try {
+          printed = found ? window.nshTicketCode.printedTickets(found.ids) : {};
+        } catch (err) {
+          printedOk = false;
+        }
         e.target.disabled = false;
         e.target.textContent = "Check List";
         if (!found || !already) {
@@ -1689,6 +1696,10 @@
         const warnings = [];
         const wavedList = (list) => list.map((o) => "  " + o + ": wave " + already[o].join(", ")).join("\n");
         if (waved.length) warnings.push("Already have a wave (unticked):\n" + wavedList(waved));
+        const had = parsed.good.filter((o) => tn[o] && printed[o]);
+        const when = (o) => window.nshTicketCode.printedText(printed[o]);
+        if (had.length) warnings.push("Picking ticket already printed (Print is unticked):\n" + had.map((o) => "  " + o + ": " + when(o)).join("\n"));
+        if (!printedOk) warnings.push("Couldn't check which picking tickets are already printed. Click Check List again, or look at System Information on the order.");
         if (parsed.dupes.length) {
           warnings.push(
             "Duplicates (each gets one wave):\n" +
@@ -1707,8 +1718,8 @@
         // Stock only at a warehouse Wave Criteria doesn't have (e.g. Samples): ticket only.
         const places = wavePlaces();
         const off = toWave.filter((o) => loc[o] && loc[o].id && places && !places.has(String(loc[o].id)));
-        if (off.length) warnings.push("At a warehouse Wave Criteria doesn't have, so no wave. Only the picking ticket is ticked:\n" + off.map((o) => "  " + o + ": " + shortPlace(loc[o].name)).join("\n"));
-        if (mixed.length) warnings.push("Items at two warehouses, so no wave. Only the picking ticket is ticked:\n" + mixed.map((o) => "  " + o + ": " + shortPlace(loc[o].name) + ", and " + loc[o].other.join(", ")).join("\n"));
+        if (off.length) warnings.push("At a warehouse Wave Criteria doesn't have, so no wave. Only their picking ticket, if it isn't printed yet:\n" + off.map((o) => "  " + o + ": " + shortPlace(loc[o].name)).join("\n"));
+        if (mixed.length) warnings.push("Items at two warehouses, so no wave. Only their picking ticket, if it isn't printed yet:\n" + mixed.map((o) => "  " + o + ": " + shortPlace(loc[o].name) + ", and " + loc[o].other.join(", ")).join("\n"));
         const elsewhere = toWave.filter((o) => loc[o] && loc[o].id !== KBH_WAREHOUSE);
         // 2/12/2026 (work like Ship Orders): the check list is a table with a Wave tick
         // box per order (orders that already have a wave start unticked; tick to wave again,
@@ -1718,7 +1729,7 @@
         const found_ = parsed.good.filter((o) => tn[o]);
         const waveTick = new Set(toWave.filter((o) => !mixed.includes(o) && !off.includes(o)));
         const printTick = {};
-        mixed.concat(off).forEach((o) => (printTick[o] = true));
+        mixed.concat(off).forEach((o) => !printed[o] && (printTick[o] = true));
         const offSet = new Set(off);
         // Commit tick (4/12/2026): orders with stock not committed start ticked while they're
         // being waved; unticked = waved as they are (stock that isn't committed isn't waved).
@@ -1745,7 +1756,7 @@
           if (parsed.dupes.includes(o)) bits.push("Listed " + parsed.all.filter((x) => x === o).length + " times: one wave, copied to every row.");
           return bits.join(" ");
         };
-        const printOn = (o) => (printTick[o] !== undefined ? printTick[o] : waveTick.has(o));
+        const printOn = (o) => (printTick[o] !== undefined ? printTick[o] : waveTick.has(o) && !printed[o]);
         const draw = () => {
           const waving = found_.filter((o) => waveTick.has(o));
           const printing = found_.filter(printOn);
@@ -1758,8 +1769,9 @@
           const committing = needList.filter(commitOn);
           box.innerHTML =
             (waved.length ? '<p class="nsh-wave-had">' + waved.length + (waved.length === 1 ? " order already has a wave, so it's" : " orders already have a wave, so they're") + " unticked. Tick Print to print the ticket, or Wave to make another wave.</p>" : "") +
+            (had.length ? '<p class="nsh-wave-had">' + had.length + (had.length === 1 ? " picking ticket is" : " picking tickets are") + " already printed, so Print is unticked. Tick it to print again.</p>" : "") +
             (parsed.good.length
-              ? '<table class="nsh-wave-table"><tr>' + thAll("nsh-wc-wave-all", "Wave", canWave.filter((o) => waveTick.has(o)).length, canWave.length) + "<th>Order</th><th>Customer</th><th>Has wave</th>" + (needList.length ? thAll("nsh-wc-commit-all", "Commit", committing.length, needList.length) : "") + (hasSO ? "<th>Code</th>" : "") + thAll("nsh-wc-print-all", "Print", fresh.filter(printOn).length, fresh.length) + "<th></th></tr>" +
+              ? '<table class="nsh-wave-table"><tr>' + thAll("nsh-wc-wave-all", "Wave", canWave.filter((o) => waveTick.has(o)).length, canWave.length) + "<th>Order</th><th>Customer</th><th>Has wave</th>" + (had.length ? "<th>Ticket printed</th>" : "") + (needList.length ? thAll("nsh-wc-commit-all", "Commit", committing.length, needList.length) : "") + (hasSO ? "<th>Code</th>" : "") + thAll("nsh-wc-print-all", "Print", fresh.filter(printOn).length, fresh.length) + "<th></th></tr>" +
                 parsed.good
                   .map((o) => {
                     const ok = !!tn[o];
@@ -1770,6 +1782,7 @@
                       "<td>" + esc(o) + (poOf[o] ? ' <span class="nsh-wave-hint">(PO ' + esc(poOf[o]) + ")</span>" : "") + "</td>" +
                       "<td>" + esc((found.names || {})[o] || "") + "</td>" +
                       "<td>" + esc(already[o] ? already[o].join(", ") : "") + "</td>" +
+                      (had.length ? '<td class="nsh-ticket-had">' + esc(when(o)) + "</td>" : "") +
                       (needList.length ? "<td>" + (ok && canCommit(o) ? box_("nsh-wc-commit", commitOn(o)) : "") + "</td>" : "") +
                       (hasSO ? "<td>" + (ok && o.startsWith("SO") ? codeHtml(codeJob, o) : "") + "</td>" : "") +
                       "<td>" + box_("nsh-wc-print", printOn(o)) + "</td>" +

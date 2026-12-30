@@ -414,5 +414,42 @@
     return out;
   }
 
-  window.nshTicketCode = { codes, couriers, pickGuess, methodCodes, viaCode, atWarehouse, saysPickup, rightStates, readMemo };
+  // Which orders have had their picking ticket printed, when and by whom (30/12/2026).
+  // ids = { order: internal id }. Returns { order: { when, who } } for the printed ones only.
+  // The mark only works as a filter; when and who come from the order's System Notes. Those are
+  // read whole and picked over here: filtering them by old or new value hangs NetSuite.
+  function printedTickets(ids) {
+    const out = {};
+    const byId = {};
+    Object.keys(ids).forEach((o) => (byId[ids[o]] = o));
+    const col = (n, j) => new window.nlobjSearchColumn(n, j || null);
+    const all = Object.keys(byId);
+    for (let i = 0; i < all.length; i += 50)
+      (window.nlapiSearchRecord("transaction", null, [["internalid", "anyof", all.slice(i, i + 50)], "AND", ["mainline", "is", "T"], "AND", ["printedpickingticket", "is", "T"]], [col("tranid")]) || []).forEach((r) => {
+        if (byId[r.getId()]) out[byId[r.getId()]] = { when: "", who: "" };
+      });
+    // 1000 rows a search at most: a full answer = ask again in halves.
+    const notes = (some) => {
+      const res = window.nlapiSearchRecord("transaction", null, [["internalid", "anyof", some], "AND", ["mainline", "is", "T"], "AND", ["systemnotes.type", "is", "F"]], [col("field", "systemnotes"), col("date", "systemnotes"), col("name", "systemnotes"), col("newvalue", "systemnotes")]) || [];
+      if (res.length < 1000 || some.length < 2) return res;
+      const half = some.length >> 1;
+      return notes(some.slice(0, half)).concat(notes(some.slice(half)));
+    };
+    const done = Object.keys(out).map((o) => String(ids[o]));
+    try {
+      for (let i = 0; i < done.length; i += 25)
+        notes(done.slice(i, i + 25)).forEach((r) => {
+          const o = byId[r.getId()];
+          if (!out[o] || r.getValue("field", "systemnotes") !== "printedpickingticket" || r.getValue("newvalue", "systemnotes") !== "T") return;
+          out[o] = { when: r.getValue("date", "systemnotes") || "", who: String(r.getText("name", "systemnotes") || "").replace(/ [A-Z] /, " ") };
+        });
+    } catch (e) {
+      console.warn("[NetSuite Helper] when the tickets were printed: not read", e);
+    }
+    return out;
+  }
+  // "24/12/2026 8:40 AM, First Last", or just "Yes" when only the mark is known.
+  const printedText = (p) => (p ? [p.when, p.who].filter(Boolean).join(", ") || "Yes" : "");
+
+  window.nshTicketCode = { printedTickets, printedText, codes, couriers, pickGuess, methodCodes, viaCode, atWarehouse, saysPickup, rightStates, readMemo };
 })();

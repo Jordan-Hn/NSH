@@ -406,6 +406,7 @@
       });
       let connoteAt = courierAt >= 0 && courierAt + 1 < cells.length ? courierAt + 1 : -1;
       let delivery = "";
+      let deliveryWas = "";
       let cwsLayout = false;
       let toCour = null;
       if (isTO) {
@@ -427,6 +428,11 @@
           // DELIVERY is its own column (CONNOTE #, PLT/CTN, DELIVERY), never the SHIP DATE after it.
           const deliveryCell = connoteAt >= 0 ? (cells[connoteAt + 2] || "").trim() : "";
           delivery = /^\d{1,2}\/\d{1,2}\/\d{2,4}$/.test(deliveryCell) ? deliveryCell : "";
+          const right = delivery && monthFirst(delivery);
+          if (right) {
+            deliveryWas = delivery;
+            delivery = right;
+          }
         }
       }
       const row = {
@@ -436,6 +442,7 @@
         so,
         isTO,
         delivery,
+        deliveryWas,
         cwsLayout,
         // A row copied without its WAVE has the store right after the TO (30/12/2026).
         customer: (cells[soAt + (isTO && !cwsLayout && !STATES.includes(up[soAt + 2]) ? 2 : 1)] || "").trim(),
@@ -529,6 +536,67 @@
     if (!m) return null;
     const d = new Date(m[3].length === 2 ? 2000 + Number(m[3]) : Number(m[3]), Number(m[2]) - 1, Number(m[1]));
     return d.getDate() === Number(m[1]) && d.getMonth() === Number(m[2]) - 1 ? d : null;
+  }
+
+  // A DELIVERY cell showing month first (1/4/2027 for 4 January; 30/12/2026): when day first is
+  // nowhere near today and month first is, it's month first. Gives the date day first, or ""
+  // when it's fine as it is. Today, not SHIP DATE, as that cell can be month first too.
+  function monthFirst(text, today) {
+    const m = String(text || "").trim().match(/^(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})$/);
+    if (!m || m[1] === m[2]) return "";
+    const swapped = m[2] + "/" + m[1] + "/" + m[3];
+    const from = today || new Date(new Date().setHours(0, 0, 0, 0));
+    const near = (d) => d && Math.round((d - from) / 86400000) >= -7 && Math.round((d - from) / 86400000) <= 21;
+    return !near(toDate(text)) && near(toDate(swapped)) ? swapped : "";
+  }
+  // Rows copied without their order number (30/12/2026): a line with a wave number and no SO or
+  // TO gets the wave's order put in, where the tracker has it. find(waves) = { wave: [orders] }.
+  // notes = waves that aren't found, or hold more than one order.
+  const WAVE_ONLY = /^\d{5}$/;
+  // The connote sits just after the state, and a Freeway one has 5 digits too: never that cell.
+  const waveAt = (cells) => {
+    const st = cells.findIndex((c) => STATES.includes(c.trim().toUpperCase()));
+    return cells.findIndex((c, i) => WAVE_ONLY.test(c.trim()) && !(st >= 0 && (i === st + 1 || i === st + 2)));
+  };
+  function addWaveOrders(text, find) {
+    const lines = String(text || "").split(/\r?\n/);
+    const at = lines.map((line) => (/(?:^|[\s,;])(?:SO|TO)\d{5,}(?=[\s,;]|$)/i.test(line) ? -1 : waveAt(line.split("\t"))));
+    const waves = [...new Set(at.map((i, n) => (i < 0 ? "" : lines[n].split("\t")[i].trim())).filter(Boolean))];
+    if (!waves.length) return { text, notes: [] };
+    const has = find(waves);
+    const notes = [];
+    waves.forEach((w) => {
+      const n = (has[w] || []).length;
+      if (!n) notes.push("Wave " + w + " wasn't found in NetSuite.");
+      else if (n > 1) notes.push("Wave " + w + " has " + n + " orders on it (" + has[w].join(", ") + "). Put the right one in its row.");
+    });
+    const out = lines.map((line, n) => {
+      if (at[n] < 0) return line;
+      const cells = line.split("\t");
+      const got = has[cells[at[n]].trim()] || [];
+      if (got.length !== 1) return line;
+      // Retail: TO, WAVE, STORE. CWS: the order comes first and the wave near the end.
+      const cws = /^SO/.test(got[0]) || cells.slice(0, at[n]).some((c) => STATES.includes(c.trim().toUpperCase()));
+      if (cws && at[n] === 0) cells[0] = got[0];
+      else cells.splice(cws ? 0 : at[n], 0, got[0]);
+      return cells.join("\t");
+    });
+    return { text: out.join("\n"), notes };
+  }
+  // Grouped, as a wave otherwise gives a row per order line.
+  function ordersOnWaves(waves) {
+    const w = ns();
+    const c = (n) => new w.nlobjSearchColumn(n, null, "group");
+    const out = {};
+    for (let i = 0; i < waves.length; i += 40) {
+      const any = waves.slice(i, i + 40).reduce((a, x, k) => a.concat(k ? ["OR"] : [], [["tranid", "is", x]]), []);
+      (w.nlapiSearchRecord("transaction", null, [["type", "anyof", "Wave"], "AND", any, "AND", ["appliedtotransaction", "noneof", "@NONE@"]], [c("tranid"), c("appliedtotransaction")]) || []).forEach((r) => {
+        const o = (String(r.getText("appliedtotransaction", null, "group") || "").toUpperCase().match(/\b(?:SO|TO)\d+\b/) || [])[0];
+        const n = String(r.getValue("tranid", null, "group"));
+        if (o && !(out[n] = out[n] || []).includes(o)) out[n].push(o);
+      });
+    }
+    return out;
   }
 
   // Store orders: Ready Freight's Required Delivery Date = the tracker's DELIVERY date.
@@ -753,8 +821,15 @@
         p.method = METHOD.CUSTOM;
       } else if (!row.ctn && !row.plt) return out("skip", "No PLT/CTN (not picked yet)");
       if (!row.isTO && !sameCustomer(row.customer, rec.customer)) p.warn.push("Customer in NetSuite is " + rec.customer);
-      if (row.isTO && !row.cwsLayout && !p.push && !row.delivery) return out("flag", "No DELIVERY date in the row (Ready Freight needs it)");
+      if (row.isTO && !row.cwsLayout && !p.push && !row.delivery) {
+        p.askDate = row.connoteAt >= 0;
+        return out("flag", "No DELIVERY date in the row (Ready Freight needs it)");
+      }
       if (row.isTO && !row.cwsLayout && !p.push && !toDate(row.delivery)) return out("flag", "DELIVERY date " + row.delivery + " not understood");
+      if (row.deliveryWas && !p.push) {
+        const d = toDate(row.delivery);
+        p.warn.push("DELIVERY " + row.deliveryWas + " is month first, so it's " + d.getDate() + " " + ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"][d.getMonth()]);
+      }
       if (row.state === "MULTIDROP") return out("flag", "MULTIDROP: do it by hand");
       if (!row.courier && !bare) return out("flag", "Courier not recognised");
       if (row.courier === "FW" && row.plt) return out("flag", "Freeway on a pallet: pick the method by hand");
@@ -3043,6 +3118,15 @@
     cells[at] = pkgs;
     return cells.join("\t");
   };
+  // The delivery date picked for a row without one goes in its DELIVERY cell (30/12/2026).
+  const canAddDate = (p) => !!p.askDate && p.row.raw.indexOf("\u0001") < 0;
+  const addDate = (row, iso) => {
+    const [y, m, d] = String(iso).split("-");
+    const cells = row.raw.split("\t");
+    while (cells.length <= row.connoteAt + 2) cells.push("");
+    cells[row.connoteAt + 2] = d + "/" + m + "/" + y;
+    return cells.join("\t");
+  };
   const pushPicker = (p, i) => {
     const html = pkgPicker("nsh-ship-push-pkg", i, "", p.row.so);
     if (!p.askUnit) return html;
@@ -3083,13 +3167,26 @@
     const turn = ++checkTurn;
     kept = kept || { fill: {}, method: {}, off: {} };
     const box = getPanel().querySelector("#nsh-ship-confirm");
-    const rows = parseRows(text);
-    if (!rows.length) {
-      box.innerHTML = '<p class="nsh-wave-warn">No SO or TO numbers found.</p>';
-      return;
-    }
     await freshLookups(500);
     if (turn !== checkTurn) return; // checked again since, with more filled in
+    let waveNotes = [];
+    try {
+      const got = addWaveOrders(text, ordersOnWaves);
+      waveNotes = got.notes;
+      if (got.text !== text) {
+        const ta = getPanel().querySelector("#nsh-ship-input");
+        if (ta.value === text) ta.value = got.text;
+        text = got.text;
+      }
+    } catch (err) {
+      console.warn("[NetSuite Helper] waves not looked up", err);
+    }
+    const waveHtml = waveNotes.map((n) => '<p class="nsh-wave-warn">' + esc(n) + "</p>").join("");
+    const rows = parseRows(text);
+    if (!rows.length) {
+      box.innerHTML = waveHtml || '<p class="nsh-wave-warn">No SO, TO or wave numbers found.</p>';
+      return;
+    }
     let info;
     try {
       info = lookup([...new Set(rows.map((r) => r.so))]);
@@ -3104,7 +3201,7 @@
     });
     const picked = plans.filter((p) => p.picked && p.action === "ship");
     const toShip = plans.filter((p) => p.action === "ship");
-    const flagged = plans.filter((p) => p.action === "flag" && !canFill(p) && !p.askUnit);
+    const flagged = plans.filter((p) => p.action === "flag" && !canFill(p) && !p.askUnit && !canAddDate(p));
     // Checking again after a change only pops up warnings that weren't shown yet (12/12/2026).
     const seenWarn = kept.applied && kept.seenWarn ? kept.seenWarn : new Set();
     const warned = toShip.filter((p) => p.warn.length && !seenWarn.has(p.row.so + "|" + p.warn.join("; ")));
@@ -3118,7 +3215,7 @@
     const doneCols = plans.some((p) => p.done);
     const doneCells = (p) =>
       !doneCols ? "" : "<td>" + (p.done && p.done.connote ? copyable(p.done.connote) : "") + "</td><td>" + (p.done && p.done.invoice ? copyable(p.done.invoice.tranid) : "") + "</td>";
-    box.innerHTML =
+    box.innerHTML = waveHtml +
       '<table class="nsh-wave-table"><tr><th>' +
       // Select-all box (2/12/2026): ticks or unticks every order that can ship; a dash when only some are.
       (plans.some((p) => p.action === "ship") ? '<label class="nsh-th-all"><input type="checkbox" class="nsh-ship-all" checked title="Tick or untick them all"> Ship</label>' : "Ship") +
@@ -3138,6 +3235,8 @@
               ? "Already done"
               : p.action === "ship"
               ? notesHtml(p)
+              : canAddDate(p) && text.indexOf(p.row.raw) >= 0
+              ? 'No delivery date. Pick it: <input type="date" class="nsh-ship-del" data-i="' + i + '" aria-label="Delivery date for ' + esc(p.row.so) + '">'
               : esc((p.askUnit ? "" : p.action === "flag" ? "Not shipped: " : "Skipped: ") + p.why)) + "</span>" +
             // Unjoin, in case orders were joined by mistake; Join again puts them back. On the top
             // order it's for all of them, on the others just that one.
@@ -3278,6 +3377,17 @@
       ta.value = ta.value.slice(0, at) + addPkgs(p.row, pkgs) + ta.value.slice(at + p.row.raw.length);
       recheck(p, tr);
     };
+    box.querySelectorAll(".nsh-ship-del").forEach((el) => el.addEventListener("change", () => {
+      const i = +el.dataset.i;
+      const p = plans[i];
+      // While the year is being typed it reads 0002, 0020...
+      if (used.has(i) || !/^20[2-9]\d-\d\d-\d\d$/.test(el.value)) return;
+      const at = ta.value.indexOf(p.row.raw);
+      if (at < 0) return alert("Ship orders: couldn't find " + p.row.so + " in the box. Add the delivery date to its row and click Check List.");
+      used.add(i);
+      ta.value = ta.value.slice(0, at) + addDate(p.row, el.value) + ta.value.slice(at + p.row.raw.length);
+      recheck(p, el.closest("tr"));
+    }));
     pushEnter = addToPush;
     box.querySelectorAll(".nsh-ship-push-pkg").forEach((el) => el.addEventListener("change", () => addToPush(+el.dataset.i)));
     fillEnter = useFill;
@@ -3798,7 +3908,7 @@
   // ---------- start ----------
 
   if (window.__nshShipTest) {
-    Object.assign(window.__nshShipTest, { customOnly, noPkgSelect, joinPairs, pkgParts, pkgWrite, addPkgs, pushPicker, canAddPkgs, pkgPicker, pkgValue, unjoined, mergedPairs, mergedFromHtml, useMergeInfo, unquoteCells, pairJoined, notesHtml, shaded, rememberPairs, billAndPrint, changedWords, noteHtml, shortName, fitPhone, fitLines, fitToCourier, limitsOf, courierOfMethod, parseRows, methodFor, sleeveCode, pkgFor, sameCustomer, plan, pasteBack, family, stateFromPostcode, badState, stateCodeOf, fixState, openPage, nextLoad, formReady, readFulfilment, saveFulfilment, waitConnote, runOrder, shipAsCustom, billInBackgroundTab, canFill, filledLine, planList, rightState, followState, courierBlank, useMethod, queuePrint, flushPrints, mergeForManual, restoreJob, leftToDo, chillCheck, suburbKey, anyPicked, collectedTasks, stagingBin, waitSettled, finishWave });
+    Object.assign(window.__nshShipTest, { customOnly, noPkgSelect, joinPairs, pkgParts, pkgWrite, addWaveOrders, monthFirst, addDate, canAddDate, addPkgs, pushPicker, canAddPkgs, pkgPicker, pkgValue, unjoined, mergedPairs, mergedFromHtml, useMergeInfo, unquoteCells, pairJoined, notesHtml, shaded, rememberPairs, billAndPrint, changedWords, noteHtml, shortName, fitPhone, fitLines, fitToCourier, limitsOf, courierOfMethod, parseRows, methodFor, sleeveCode, pkgFor, sameCustomer, plan, pasteBack, family, stateFromPostcode, badState, stateCodeOf, fixState, openPage, nextLoad, formReady, readFulfilment, saveFulfilment, waitConnote, runOrder, shipAsCustom, billInBackgroundTab, canFill, filledLine, planList, rightState, followState, courierBlank, useMethod, queuePrint, flushPrints, mergeForManual, restoreJob, leftToDo, chillCheck, suburbKey, anyPicked, collectedTasks, stagingBin, waitSettled, finishWave });
     return;
   }
   // For checking the suburb/postcode rules against the live Chill list (read-only).

@@ -230,11 +230,13 @@
           wave: "",
         };
       });
-      // "Picking Ticket Printed" only works as a filter, so ask which are printed.
-      (window.nlapiSearchRecord("transaction", null, base.concat(["AND", ["printedpickingticket", "is", "T"]]), [new window.nlobjSearchColumn("tranid")]) || []).forEach((r) => {
-        const o = (r.getValue("tranid") || "").toUpperCase();
-        if (info[o]) info[o].printed = true;
-      });
+    }
+    // Which are printed already, when and by whom. Not worth stopping the list for.
+    try {
+      const got = window.nshTicketCode.printedTickets(Object.fromEntries(Object.keys(info).map((o) => [o, info[o].id])));
+      Object.keys(got).forEach((o) => (info[o].printed = got[o]));
+    } catch (e) {
+      console.warn("[NetSuite Helper] printed tickets not checked", e);
     }
     // Each order's wave: the newest (highest number) wave that holds it.
     const byId = {};
@@ -790,6 +792,8 @@
       if (conv.waveMissing.length) warnings.push("Wave with no orders in NetSuite (skipped):\n  " + conv.waveMissing.join("\n  "));
       if (warnings.length) alert("Check your list before you print.\n\n" + warnings.join("\n\n"));
 
+      const had = toPrint.filter((o) => info[o].printed); // printed before: said on its row (30/12/2026)
+      const when = (o) => window.nshTicketCode.printedText(info[o].printed);
       const ticked = new Set(toPrint);
       const codePick = {};
       const delPick = {};
@@ -823,16 +827,16 @@
         const name = (o) => all[o].name || "";
         box.innerHTML =
           (toPrint.length
-            ? "<p><b>" + list.length + " of " + toPrint.length + " ticket" + (toPrint.length > 1 ? "s" : "") + ", in this order:</b></p>" +
+            ? (had.length ? '<p class="nsh-wave-had">' + had.length + (had.length === 1 ? " ticket has" : " tickets have") + " been printed before. See Ticket printed.</p>" : "") + "<p><b>" + list.length + " of " + toPrint.length + " ticket" + (toPrint.length > 1 ? "s" : "") + ", in this order:</b></p>" +
               (hasTO ? '<label class="nsh-label" for="nsh-print-del-all">Delivery date (all store tickets)</label><input type="date" id="nsh-print-del-all" value="' + esc(delAll) + '">' : "") +
-              '<table class="nsh-wave-table"><tr>' + thAll("nsh-print-all", "Print", list.length, toPrint.length) + "<th>Order</th><th>Customer</th><th>Wave</th><th>Code</th>" + (hasTO ? "<th>Delivery</th>" : "") + "<th></th></tr>" +
+              '<table class="nsh-wave-table"><tr>' + thAll("nsh-print-all", "Print", list.length, toPrint.length) + "<th>Order</th><th>Customer</th><th>Wave</th>" + (had.length ? "<th>Ticket printed</th>" : "") + "<th>Code</th>" + (hasTO ? "<th>Delivery</th>" : "") + "<th></th></tr>" +
               parsed.good
                 .map(
                   (o) =>
                     !info[o]
-                      ? '<tr class="nsh-wave-bad"><td></td><td>' + esc(o) + "</td><td></td><td></td><td></td>" + (hasTO ? "<td></td>" : "") + "<td>" + esc(noteOf(o)) + "</td></tr>"
+                      ? '<tr class="nsh-wave-bad"><td></td><td>' + esc(o) + "</td><td></td><td></td><td></td>" + (had.length ? "<td></td>" : "") + (hasTO ? "<td></td>" : "") + "<td>" + esc(noteOf(o)) + "</td></tr>"
                       : '<tr class="' + (ticked.has(o) ? "" : "nsh-wave-wait") + '"><td><input type="checkbox" class="nsh-print-pick" data-order="' + esc(o) + '"' + (ticked.has(o) ? " checked" : "") + ' title="Print this ticket"></td>' +
-                    "<td>" + esc(o) + (poOf[o] ? ' <span class="nsh-wave-hint">(PO ' + esc(poOf[o]) + ")</span>" : "") + "</td><td>" + esc(name(o)) + "</td><td>" + esc(all[o].wave || "NO WAVE") + "</td><td>" + codeCell(o) + "</td>" +
+                    "<td>" + esc(o) + (poOf[o] ? ' <span class="nsh-wave-hint">(PO ' + esc(poOf[o]) + ")</span>" : "") + "</td><td>" + esc(name(o)) + "</td><td>" + esc(all[o].wave || "NO WAVE") + "</td>" + (had.length ? '<td class="nsh-ticket-had">' + esc(when(o)) + "</td>" : "") + "<td>" + codeCell(o) + "</td>" +
                     (hasTO ? "<td>" + delCell(o) + "</td>" : "") + "<td>" + esc(noteOf(o)) + "</td></tr>"
                 )
                 .join("") +
