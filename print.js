@@ -794,7 +794,8 @@
 
       const had = toPrint.filter((o) => info[o].printed); // printed before: said on its row (30/12/2026)
       const when = (o) => window.nshTicketCode.printedText(info[o].printed);
-      const ticked = new Set(toPrint);
+      // They start unticked; ticking one prints it again.
+      const ticked = new Set(toPrint.filter((o) => !info[o].printed));
       const codePick = {};
       const delPick = {};
       let delAll = "";
@@ -803,7 +804,7 @@
       const noteOf = (o) => {
         if (!info[o]) return "Not found in NetSuite. Typo?";
         const times = parsed.all.filter((x) => x === o).length;
-        return [ticked.has(o) ? "" : "Left out.", times > 1 ? "Listed " + times + " times: printed once." : ""].filter(Boolean).join(" ");
+        return [info[o].printed ? (ticked.has(o) ? "Printing again." : "Already printed. Tick to print again.") : ticked.has(o) ? "" : "Left out.", times > 1 ? "Listed " + times + " times: printed once." : ""].filter(Boolean).join(" ");
       };
       const draw = () => {
         const list = toPrint.filter((o) => ticked.has(o));
@@ -827,7 +828,7 @@
         const name = (o) => all[o].name || "";
         box.innerHTML =
           (toPrint.length
-            ? (had.length ? '<p class="nsh-wave-had">' + had.length + (had.length === 1 ? " ticket has" : " tickets have") + " been printed before. See Ticket printed.</p>" : "") + "<p><b>" + list.length + " of " + toPrint.length + " ticket" + (toPrint.length > 1 ? "s" : "") + ", in this order:</b></p>" +
+            ? (had.length ? '<p class="nsh-wave-had">' + had.length + (had.length === 1 ? " ticket is" : " tickets are") + " already printed, so Print is unticked. Tick it to print again.</p>" : "") + "<p><b>" + list.length + " of " + toPrint.length + " ticket" + (toPrint.length > 1 ? "s" : "") + ", in this order:</b></p>" +
               (hasTO ? '<label class="nsh-label" for="nsh-print-del-all">Delivery date (all store tickets)</label><input type="date" id="nsh-print-del-all" value="' + esc(delAll) + '">' : "") +
               '<table class="nsh-wave-table"><tr>' + thAll("nsh-print-all", "Print", list.length, toPrint.length) + "<th>Order</th><th>Customer</th><th>Wave</th>" + (had.length ? "<th>Ticket printed</th>" : "") + "<th>Code</th>" + (hasTO ? "<th>Delivery</th>" : "") + "<th></th></tr>" +
               parsed.good
@@ -835,7 +836,7 @@
                   (o) =>
                     !info[o]
                       ? '<tr class="nsh-wave-bad"><td></td><td>' + esc(o) + "</td><td></td><td></td><td></td>" + (had.length ? "<td></td>" : "") + (hasTO ? "<td></td>" : "") + "<td>" + esc(noteOf(o)) + "</td></tr>"
-                      : '<tr class="' + (ticked.has(o) ? "" : "nsh-wave-wait") + '"><td><input type="checkbox" class="nsh-print-pick" data-order="' + esc(o) + '"' + (ticked.has(o) ? " checked" : "") + ' title="Print this ticket"></td>' +
+                      : '<tr class="' + (info[o].printed ? "nsh-wave-again" : ticked.has(o) ? "" : "nsh-wave-wait") + '"><td><input type="checkbox" class="nsh-print-pick" data-order="' + esc(o) + '"' + (ticked.has(o) ? " checked" : "") + ' title="Print this ticket"></td>' +
                     "<td>" + esc(o) + (poOf[o] ? ' <span class="nsh-wave-hint">(PO ' + esc(poOf[o]) + ")</span>" : "") + "</td><td>" + esc(name(o)) + "</td><td>" + esc(all[o].wave || "NO WAVE") + "</td>" + (had.length ? '<td class="nsh-ticket-had">' + esc(when(o)) + "</td>" : "") + "<td>" + codeCell(o) + "</td>" +
                     (hasTO ? "<td>" + delCell(o) + "</td>" : "") + "<td>" + esc(noteOf(o)) + "</td></tr>"
                 )

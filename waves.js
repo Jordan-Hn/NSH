@@ -1746,6 +1746,7 @@
           const bits = [];
           if (already[o]) bits.push("Already has wave " + already[o].join(", ") + (waveTick.has(o) ? ". Waving again." : printOn(o) ? ". Printing its ticket." : ". Unticked."));
           else if (!waveTick.has(o) && !mixedSet.has(o) && !offSet.has(o)) bits.push("Left out.");
+          if (printed[o]) bits.push(printOn(o) ? "Printing its ticket again." : "Ticket already printed.");
           if (needs[o] && needs[o].firm) bits.push(FIRM_NOTE);
           else if (needs[o]) bits.push(needs[o].lines + " stock line" + (needs[o].lines === 1 ? "" : "s") + " not committed" + (!waveTick.has(o) ? "." : commitOn(o) ? ": committed first." : ": tick Commit to commit first."));
           if (offSet.has(o) && !waveTick.has(o)) bits.push(offList(loc[o].name));
@@ -1775,7 +1776,7 @@
                 parsed.good
                   .map((o) => {
                     const ok = !!tn[o];
-                    const cls = !ok ? "nsh-wave-bad" : already[o] ? "nsh-wave-again" : mixedSet.has(o) ? "nsh-wave-dupe" : !waveTick.has(o) ? "nsh-wave-wait" : "";
+                    const cls = !ok ? "nsh-wave-bad" : already[o] || printed[o] ? "nsh-wave-again" : mixedSet.has(o) ? "nsh-wave-dupe" : !waveTick.has(o) ? "nsh-wave-wait" : "";
                     const box_ = (c, on) => (ok ? '<input type="checkbox" class="' + c + '" data-order="' + esc(o) + '"' + (on ? " checked" : "") + ">" : "");
                     return (
                       '<tr class="' + cls + '"><td>' + box_("nsh-wc-wave", waveTick.has(o)) + "</td>" +
