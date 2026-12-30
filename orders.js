@@ -570,6 +570,14 @@
     cws: { "PICKING DATE": "[$-C09]dddd\\,\\ d\\ mmmm\\ yyyy\\;\\@", "SHIP DATE": "d\\/mm\\/yy\\;\\@" },
     retail: { DATE: "d\\/mm\\/yyyy\\;\\@", DELIVERY: "d\\/m\\/yyyy\\;\\@", "SHIP DATE": "d\\/m\\/yyyy\\;\\@", COLLECTION: "d\\/m\\/yyyy\\;\\@" },
   };
+  // A date cell for the clipboard: 7/01/2027 -> 7-Jan-2027 (31/12/2026: a tracker set to US dates
+  // read it month first, so 7 January went in as 1 July). Anything that isn't a date is left alone.
+  const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  function clipDate(v) {
+    const m = String(v == null ? "" : v).match(/^\s*(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})\s*$/);
+    if (!m || !MONTHS[m[2] - 1] || +m[1] < 1 || +m[1] > 31) return v;
+    return +m[1] + "-" + MONTHS[m[2] - 1] + "-" + (m[3].length === 2 ? "20" + m[3] : m[3]);
+  }
   function trackerHtml(rows, cols, look) {
     const font = look === "retail" ? "Calibri" : "Aptos Narrow";
     const base = "font-family:'" + font + "',sans-serif;font-size:11.0pt;font-weight:700;color:black;text-align:center;vertical-align:middle;border:.5pt solid windowtext;white-space:nowrap;";
@@ -586,7 +594,7 @@
               // DISPATCH (4/12/2026): YES green, NO red, as the tracker shows them. A formatted paste
               // replaces the tracker's own red/green rule on those cells, so the colour comes with it.
               const fill = name === "DISPATCH" ? (/^YES$/i.test(String(v).trim()) ? "background:#92D050;" : /^NO$/i.test(String(v).trim()) ? "background:#FF0000;" : "") : "";
-              return '<td style="' + base + fill + (f ? "mso-number-format:'" + f + "';" : "") + '">' + xml(v == null ? "" : v) + "</td>";
+              return '<td style="' + base + fill + (f ? "mso-number-format:'" + f + "';" : "") + '">' + xml(v == null ? "" : clipDate(v)) + "</td>";
             }).join("") +
             "</tr>"
         )
@@ -874,7 +882,7 @@
     // From an order's page, PICK QTY is left empty too (not needed; the cell stays so WAVE lines up).
     const cws = opts && opts.fromOrder ? cwsAll.map((r) => r.slice(1).map((v, i) => (i === 8 ? "" : v))) : cwsAll;
     const retail = opts && opts.fromOrder ? retailRows(orders, info).map((r) => r.slice(2)) : retailRows(orders, info);
-    const tabbed = (rows) => rows.map((r) => r.join("\t")).join("\n");
+    const tabbed = (rows) => rows.map((r) => r.map(clipDate).join("\t")).join("\n");
     // What the copy buttons put on the clipboard: up to the column before DISPATCH, pre-formatted (3/12/2026).
     const cwsCols = opts && opts.fromOrder ? CWS_COLS.slice(1) : CWS_COLS;
     const retailCols = opts && opts.fromOrder ? RETAIL_COLS.slice(2) : RETAIL_COLS;
@@ -1089,6 +1097,6 @@
     setTimeout(tryAdd, 600);
   }
   if (window.__nshOrdersTest) {
-    Object.assign(window.__nshOrdersTest, { parseOrders, courierOf, pltCtn, cwsRows, retailRows, excelDate, stateCode, colName, sheetXml, crc32, excel, trackerHtml, CWS_COLS, CWS_WIDTHS, RETAIL_COLS, RETAIL_WIDTHS, pageWorkbook });
+    Object.assign(window.__nshOrdersTest, { parseOrders, courierOf, pltCtn, cwsRows, retailRows, excelDate, clipDate, stateCode, colName, sheetXml, crc32, excel, trackerHtml, CWS_COLS, CWS_WIDTHS, RETAIL_COLS, RETAIL_WIDTHS, pageWorkbook });
   }
 })();

@@ -329,7 +329,7 @@
     const seen = {};
     const quoted = [];
     let block = null; // { top, line }: the row whose merged cells may cover the lines under it
-    text = unquoteCells(String(text || ""), quoted);
+    text = unquoteCells(slashDates(text), quoted);
     // Two rows pasted without a line break between them ("...7CTNS SO100002 CASH SALE..."):
     // split before every order number after the first, so each order keeps its own
     // cells (otherwise the first order could pick up the second one's packages, 25/11/2026).
@@ -529,6 +529,17 @@
     if (row.plt) code += " PLT";
     return code;
   }
+
+  // A date cell for the clipboard: 7/01/2027 -> 7-Jan-2027 (31/12/2026: a tracker set to US dates
+  // read it month first, so 7 January went in as 1 July). Anything that isn't a date is left alone.
+  const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  function clipDate(v) {
+    const m = String(v == null ? "" : v).match(/^\s*(\d{1,2})\/(\d{1,2})\/(\d{2}|\d{4})\s*$/);
+    if (!m || !MONTHS[m[2] - 1] || +m[1] < 1 || +m[1] > 31) return v;
+    return +m[1] + "-" + MONTHS[m[2] - 1] + "-" + (m[3].length === 2 ? "20" + m[3] : m[3]);
+  }
+  // And back, for rows pasted here straight from a copy button.
+  const slashDates = (text) => String(text || "").replace(/(^|[\s"])(\d{1,2})-(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)-(\d{4})(?=$|[\s"])/gi, (m, pre, d, mon, y) => pre + d + "/" + (MONTHS.findIndex((x) => x.toLowerCase() === mon.toLowerCase()) + 1) + "/" + y);
 
   // d/m/yyyy (or d/m/yy) from the tracker -> Date, or null.
   function toDate(text) {
@@ -3935,7 +3946,7 @@
     const copyBoth = after.querySelector("#nsh-ship-copy-both");
     if (copyBoth) copyBoth.onclick = (e) => copyText(rowPlans.map((p) => p.row.so + "\t" + connoteOf(p)).join("\n"), e.target);
     const copy = after.querySelector("#nsh-ship-copy");
-    if (copy) copy.onclick = (e) => copyText(out.value, e.target);
+    if (copy) copy.onclick = (e) => copyText(out.value.split("\n").map((l) => l.split("\t").map(clipDate).join("\t")).join("\n"), e.target);
     // After a dry run: run the same pasted list for real, no re-pasting. It's
     // checked against NetSuite again first (something may have changed since).
     const real = after.querySelector("#nsh-ship-real");
@@ -4000,7 +4011,7 @@
   // ---------- start ----------
 
   if (window.__nshShipTest) {
-    Object.assign(window.__nshShipTest, { customOnly, noPkgSelect, joinPairs, pkgParts, pkgWrite, shortTasks, waveHtmlFor, addWaveOrders, monthFirst, addDate, canAddDate, addPkgs, pushPicker, canAddPkgs, pkgPicker, pkgValue, unjoined, mergedPairs, mergedFromHtml, useMergeInfo, unquoteCells, pairJoined, notesHtml, shaded, rememberPairs, billAndPrint, changedWords, noteHtml, shortName, fitPhone, fitLines, fitToCourier, limitsOf, courierOfMethod, parseRows, methodFor, sleeveCode, pkgFor, sameCustomer, plan, pasteBack, family, stateFromPostcode, badState, stateCodeOf, fixState, openPage, nextLoad, formReady, readFulfilment, saveFulfilment, waitConnote, runOrder, shipAsCustom, billInBackgroundTab, canFill, filledLine, planList, rightState, followState, courierBlank, useMethod, queuePrint, flushPrints, mergeForManual, restoreJob, leftToDo, chillCheck, suburbKey, anyPicked, collectedTasks, stagingBin, waitSettled, finishWave });
+    Object.assign(window.__nshShipTest, { customOnly, noPkgSelect, joinPairs, pkgParts, pkgWrite, shortTasks, waveHtmlFor, addWaveOrders, monthFirst, clipDate, slashDates, parseRows, addDate, canAddDate, addPkgs, pushPicker, canAddPkgs, pkgPicker, pkgValue, unjoined, mergedPairs, mergedFromHtml, useMergeInfo, unquoteCells, pairJoined, notesHtml, shaded, rememberPairs, billAndPrint, changedWords, noteHtml, shortName, fitPhone, fitLines, fitToCourier, limitsOf, courierOfMethod, parseRows, methodFor, sleeveCode, pkgFor, sameCustomer, plan, pasteBack, family, stateFromPostcode, badState, stateCodeOf, fixState, openPage, nextLoad, formReady, readFulfilment, saveFulfilment, waitConnote, runOrder, shipAsCustom, billInBackgroundTab, canFill, filledLine, planList, rightState, followState, courierBlank, useMethod, queuePrint, flushPrints, mergeForManual, restoreJob, leftToDo, chillCheck, suburbKey, anyPicked, collectedTasks, stagingBin, waitSettled, finishWave });
     return;
   }
   // For checking the suburb/postcode rules against the live Chill list (read-only).
